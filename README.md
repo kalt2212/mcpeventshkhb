@@ -1,5 +1,7 @@
 # homebridge-events-mcp
 
+[![kalt2212/mcpeventshkhb MCP server](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb/badges/score.svg)](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb)
+
 **Your home wakes your AI agent.** An MCP server that turns what happens in a
 [Homebridge](https://homebridge.io) home into events, and delivers them to an
 agent that was doing nothing, at no token cost, until that moment.
