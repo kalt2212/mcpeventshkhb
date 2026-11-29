@@ -1,6 +1,6 @@
 # homebridge-events-mcp — diseño
 
-Fecha: 2026-11-29 · Estado: pendiente de aprobación
+Fecha: 2026-11-29 · Estado: aprobado por el autor con la indicación "sobre todo pensando en los agentes"
 
 ## Intención y porqué
 
@@ -42,6 +42,33 @@ Requisito del autor: resolver algo que hoy no se puede, que sea sencillo y útil
   expone API REST y socket.io con el estado de los accesorios y sus cambios.
   El control y la lectura de accesorios requieren Homebridge en modo inseguro
   (`-I`), que es el requisito estándar de "Accessory Control" de la interfaz.
+
+## Principio rector: pensado para agentes (indicación del autor)
+
+El usuario de este servidor es un agente, no una persona. Cada decisión se
+toma preguntando "¿qué necesita un agente que se acaba de despertar, quizá con
+el contexto compactado, para actuar bien?". En concreto:
+
+1. **El evento se explica solo.** Cada evento lleva un `summary` en una frase
+   y los identificadores exactos que el agente necesita para seguir
+   (`accessoryId`), sin tener que listar la casa entera.
+2. **La vigilancia recuerda el porqué.** `watch_event` acepta una `note` libre
+   escrita por el agente ("si se abre la puerta después de las 23:00, avisa a
+   Adri"). La nota vuelve junto a cada evento de esa vigilancia. Un agente que
+   se despierta horas después sabe qué había decidido hacer. Es texto del
+   propio agente, no del hogar.
+3. **Vigilancias con fin.** `once` (se borra tras el primer evento) y
+   `expiresInMinutes`, para que un agente no deje suscripciones huérfanas.
+4. **Sirve a cualquier agente, no solo a Claude.** Tres caminos, de más a menos
+   capaz: MCP Events (poll/push), Channel de Claude Code y, para cualquier
+   cliente MCP sin ninguna de las dos cosas, la herramienta `wait_for_event`,
+   que espera hasta N segundos a que llegue un evento que case.
+5. **Respuestas baratas en tokens.** Listados compactos por defecto, detalle
+   solo bajo petición.
+6. **Errores que enseñan.** Un nombre de accesorio que no existe devuelve los
+   nombres parecidos; un argumento inválido dice cuáles son los valores válidos.
+7. **Descripciones de herramientas e `instructions` escritas para un modelo:**
+   cuándo usar cada cosa, con un ejemplo.
 
 ## Objetivos
 
@@ -215,6 +242,7 @@ Claude Code no puede llamar a `events/*`, así que el puente se suscribe por él
 | `list_accessories` | Lista accesorios con estado actual; filtros por habitación y tipo |
 | `get_accessory` | Detalle de uno |
 | `set_accessory` | Cambia una característica. **Rechaza** dispositivos protegidos salvo que el dueño arranque con `--allow-security-control` |
+| `wait_for_event` | Espera hasta `timeoutSeconds` (máx. 300) a un evento que case con los filtros y lo devuelve, o indica que no hubo ninguno. Camino universal para agentes sin Events ni Channel |
 | `recent_events` | Lee los últimos eventos del búfer, con los mismos filtros que una suscripción; para clientes sin Events y para recuperar lo agrupado por el límite |
 | `watch_event` / `unwatch_event` / `list_watches` | Gestionan vigilancias del canal |
 | `list_event_types` | El catálogo, para clientes sin Events |
