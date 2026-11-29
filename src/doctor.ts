@@ -1,8 +1,8 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { redact } from './bridge.js';
+import { redact, RemoteHome } from './bridge.js';
 import type { WatchInput } from './channel.js';
-import { ConfigError, loadConfig, type AgentWake, type Config } from './config.js';
+import { cleartextWarnings, ConfigError, loadConfig, type AgentWake, type Config } from './config.js';
 import { SENSOR_RULES } from './engine.js';
 import { Hub } from './hub.js';
 import { HomebridgeSource } from './source/homebridge.js';
@@ -26,6 +26,28 @@ export interface DoctorDeps {
   timeZone?: string;
   /** Returns why a file cannot be written, or undefined when it can. */
   checkWritable?: (file: string) => string | undefined;
+  /** Talks MCP to a shared server as this agent. Returns what went wrong, or undefined when it answered. */
+  checkBridge?: (url: string, token: string) => Promise<string | undefined>;
+}
+
+/** A real MCP exchange with the shared server: connect with the token and list its tools. */
+async function probeBridge(url: string, token: string): Promise<string | undefined> {
+  const remote = new RemoteHome({ url, token, version: '0' });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const tools = await Promise.race([
+      remote.listTools(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`The shared home server at ${redact(url)} is not reachable right now: it accepted the connection and did not answer.`)), 8000);
+      }),
+    ]);
+    return tools.length ? undefined : `The server at ${redact(url)} answered, but offers no tools: it does not look like a homebridge-events server.`;
+  } catch (e) {
+    return messageOf(e);
+  } finally {
+    if (timer) clearTimeout(timer);
+    remote.close();
+  }
 }
 
 export const DOCTOR_USAGE = `homebridge-events-mcp doctor — checks that everything the server needs is in place
@@ -121,10 +143,13 @@ export async function doctor(argv: string[], deps: DoctorDeps): Promise<Check[]>
 
   if (config.bridge) {
     const where = redact(config.bridge.url);
-    const status = await answers(config.bridge.url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${config.bridge.token}` }, body: '{}' });
-    if (status === undefined) checks.push({ level: 'fail', text: `Nothing answers at ${where}.`, fix: 'Start the shared server (homebridge-events-mcp --http …) or correct the --connect URL.' });
-    else if (status === 401) checks.push({ level: 'fail', text: `The shared server at ${where} rejected this agent's token.`, fix: 'HOMEBRIDGE_EVENTS_TOKEN must hold the token the shared server has for this agent.' });
-    else checks.push({ level: 'ok', text: `The shared server at ${where} accepts this agent's token.` });
+    // Any HTTP answer is not enough: a 404 page or another service would pass for "token accepted".
+    const problem = await (deps.checkBridge ?? probeBridge)(config.bridge.url, config.bridge.token);
+    if (problem === undefined) checks.push({ level: 'ok', text: `The shared server at ${where} answers and accepts this agent's token.` });
+    else if (/rejected this agent's token/.test(problem)) checks.push({ level: 'fail', text: `The shared server at ${where} rejected this agent's token.`, fix: 'HOMEBRIDGE_EVENTS_TOKEN must hold the token the shared server has for this agent.' });
+    else checks.push({ level: 'fail', text: problem, fix: 'Start the shared server (homebridge-events-mcp --http …) or correct the --connect URL.' });
+    const where2 = cleartextWarnings(config);
+    for (const text of where2) checks.push({ level: 'warn', text });
     return checks;
   }
 
@@ -192,6 +217,8 @@ export async function doctor(argv: string[], deps: DoctorDeps): Promise<Check[]>
       else checks.push({ level: 'fail', text: `The test wake-up for agent "${agent}" failed: ${outcome.problem}.`, fix: wakeFix(w, false) });
     }
   }
+
+  for (const text of cleartextWarnings(config)) checks.push({ level: 'warn', text });
 
   const watchers = config.http ? config.http.wake.size > 0 : config.channel;
   if (config.statePath) {

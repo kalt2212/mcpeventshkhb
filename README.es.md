@@ -108,7 +108,8 @@ así de forma global, y falla.
 homebridge-events-mcp init --for openclaw      # o hermes, claude-code, webhook
 homebridge-events-mcp doctor --http --env-file ~/.homebridge-events-mcp/server.env \
   --config ~/.homebridge-events-mcp/agents.json --state ~/.homebridge-events-mcp/state.json
-homebridge-events-mcp --http --env-file … --config … --state …
+homebridge-events-mcp --http --env-file ~/.homebridge-events-mcp/server.env \
+  --config ~/.homebridge-events-mcp/agents.json --state ~/.homebridge-events-mcp/state.json
 ```
 
 **`init`** escribe una configuración que funciona tal cual en
@@ -156,11 +157,12 @@ hay un servicio de ejemplo en
 [`examples/docker-compose.yml`](examples/docker-compose.yml):
 
 ```bash
-docker compose run --rm -e HOMEBRIDGE_PASSWORD='…' homebridge-events \
+# desde la raíz del repositorio
+docker compose -f examples/docker-compose.yml run --rm -e HOMEBRIDGE_PASSWORD='…' homebridge-events \
   init --for openclaw --dir /data --homebridge-url http://<host-de-homebridge>:8581
-docker compose run --rm homebridge-events doctor --http --env-file /data/server.env \
-  --config /data/agents.json --state /data/state.json
-docker compose up -d
+docker compose -f examples/docker-compose.yml run --rm homebridge-events doctor --http \
+  --env-file /data/server.env --config /data/agents.json --state /data/state.json
+docker compose -f examples/docker-compose.yml up -d
 ```
 
 La configuración y las vigilancias viven en el volumen `/data`. Pon `TZ` con tu
@@ -818,9 +820,10 @@ docker build -t homebridge-events-mcp .
 ```
 
 Publicar una versión: sube una etiqueta `vX.Y.Z` que coincida con `version` en
-`package.json`. El flujo `Release` pasa todas las pruebas, crea la versión en
-GitHub con el tarball y, si el repositorio tiene el secreto `NPM_TOKEN`, la
-publica en npm.
+`package.json`, o lanza el flujo `Release` a mano desde la pestaña Actions. Pasa
+todas las pruebas, crea la versión en GitHub con el tarball y, si el
+repositorio tiene el secreto `NPM_TOKEN`, la publica en npm. Repetirlo para la
+misma versión no rompe nada.
 
 El plugin de pruebas está en `test/fixtures/homebridge-events-testkit`. El
 diseño y el plan están en `docs/superpowers/`.

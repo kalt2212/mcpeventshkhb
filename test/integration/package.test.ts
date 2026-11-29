@@ -64,6 +64,7 @@ describe('the packed package, installed elsewhere without development dependenci
     expect(doctor.err).toBe('');
     // The bridge is the part that needs the MCP client library at run time.
     const bridge = await run(bin, ['doctor', '--connect', 'http://127.0.0.1:9/mcp'], { env: { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24), NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' } });
-    expect(bridge.out).toMatch(/Nothing answers at http:\/\/127\.0\.0\.1:9/);
+    expect(bridge.out).toMatch(/FAIL {2}The shared home server at http:\/\/127\.0\.0\.1:9 is not reachable/);
+    expect(bridge.code).toBe(1);
   });
 });

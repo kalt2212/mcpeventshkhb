@@ -53,7 +53,8 @@ describe('from nothing to an agent that is woken, and stays woken after a restar
   const stop = async () => {
     const child = server;
     server = undefined;
-    if (!child) return;
+    // A server that already died is not waited for: its exit event will not come again.
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
     const gone = new Promise((r) => child.once('exit', r));
     child.kill('SIGTERM');
     await gone;

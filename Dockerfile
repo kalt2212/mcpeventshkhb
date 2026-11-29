@@ -1,10 +1,13 @@
 # homebridge-events-mcp as a container, for homes where Homebridge itself runs in Docker.
 #
 #   docker build -t homebridge-events-mcp .
-#   docker run --rm -v "$PWD/homebridge-events:/data" homebridge-events-mcp \
+#   docker run --rm -v homebridge-events:/data -e HOMEBRIDGE_PASSWORD='<password>' homebridge-events-mcp \
 #     init --for openclaw --dir /data --homebridge-url http://<homebridge-host>:8581
 #   docker run -d --name homebridge-events --restart unless-stopped -p 127.0.0.1:8765:8765 \
-#     -e TZ=Europe/Madrid -v "$PWD/homebridge-events:/data" homebridge-events-mcp
+#     -e TZ=Europe/Madrid -v homebridge-events:/data homebridge-events-mcp
+#
+# "homebridge-events" is a named volume, which the image's non-root user can write. A folder of the
+# host mounted there instead must be writable by uid 1000.
 #
 # See examples/docker-compose.yml for the same thing as a compose service.
 ARG NODE_IMAGE=node:22-alpine

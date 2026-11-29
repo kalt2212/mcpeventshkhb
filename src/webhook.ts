@@ -223,7 +223,12 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
             chunks.push(c);
           });
           res.on('end', finish);
-          res.on('error', () => fail(new DeliveryError('connection_refused')));
+          res.on('error', () => {
+            // The receiver had started to answer, so it has the request: never to be sent elsewhere.
+            const broken = new DeliveryError('connection_refused');
+            broken.afterConnect = true;
+            fail(broken);
+          });
         },
       );
       let established = false;
@@ -273,6 +278,8 @@ interface WebhookSub {
   lost: number;
   /** ...and the value of `lost` the receiver has been told about, by a gap envelope or a refresh. */
   lostReported: number;
+  /** The earliest event lost and not yet reported: a replay from before it brings everything back. */
+  lostFrom?: number;
   announcing: boolean;
   /** Bumped when deliveries are suspended, so that attempts scheduled before it do nothing afterwards. */
   epoch: number;
@@ -406,7 +413,9 @@ export class WebhookManager {
       this.setExpiry(existing, expiresAt);
       // A refresh is where the client learns of events it was never sent and never told about.
       let truncated = existing.lost !== existing.lostReported;
+      const lostFrom = existing.lostFrom;
       existing.lostReported = existing.lost;
+      existing.lostFrom = undefined;
       if (suspended && params.cursor != null) {
         // Deliveries had stopped: what was in flight was abandoned and what happened since was never tried.
         // The client kept its cursor for exactly this, so start again from there.
@@ -416,8 +425,17 @@ export class WebhookManager {
           maxEvents: Number.POSITIVE_INFINITY,
           ...(params.maxAgeMs === undefined ? {} : { maxAgeMs: params.maxAgeMs }),
         });
-        truncated = backlog.truncated;
+        // What was lost after the client's cursor is sent again by this replay; a loss at or before it is
+        // still a loss, and so is anything the log no longer holds.
+        const from = Number(params.cursor.slice(params.cursor.lastIndexOf(':') + 1));
+        truncated = backlog.truncated || (truncated && !(lostFrom !== undefined && lostFrom > from));
         for (const e of backlog.events) this.enqueue(existing, e);
+        // The replay goes through the same limit as live events, and may itself have left some out.
+        if (existing.lost !== existing.lostReported) {
+          truncated = true;
+          existing.lostReported = existing.lost;
+          existing.lostFrom = undefined;
+        }
         const cursor = backlog.events.length ? this.hub.log.cursorFor(backlog.events[0]!.seq - 1) : backlog.cursor;
         return { resultType: 'complete', id, refreshBefore: new Date(expiresAt).toISOString(), cursor, truncated, deliveryStatus: status };
       }
@@ -580,7 +598,7 @@ export class WebhookManager {
     if (this.subs.get(s.id) !== s) return;
     if (!s.active) {
       // Nothing is attempted while deliveries are suspended; the next refresh replays it or says it was missed.
-      s.lost++;
+      this.lose(s, e.seq);
       return;
     }
     let allowed = false;
@@ -596,7 +614,7 @@ export class WebhookManager {
     }
     if (!allowed) {
       // Skipped events are a gap, and the receiver is told so once delivery resumes.
-      s.lost++;
+      this.lose(s, e.seq);
       return;
     }
     if (s.lost !== s.lostReported && !s.announcing) {
@@ -606,12 +624,19 @@ export class WebhookManager {
         s.announcing = false;
         // Only what the receiver actually got is taken off the record; otherwise the next refresh says it.
         if (received) s.lostReported = Math.max(s.lostReported, upTo);
+        if (s.lostReported === s.lost) s.lostFrom = undefined;
       });
     }
     s.inflight.add(e.seq);
     // The id of this message: one event on one subscription. Kept across its retries, and never the
     // event id, which every subscription that matches the event shares.
     void this.deliver(s, e, 0, `msg_${randomBytes(15).toString('base64url')}`, s.epoch);
+  }
+
+  /** Records that an event will not reach this subscriber, to be said by a gap envelope or the next refresh. */
+  private lose(s: WebhookSub, seq: number): void {
+    s.lost++;
+    s.lostFrom = Math.min(s.lostFrom ?? seq, seq);
   }
 
   /** Sends a control envelope once. Resolves to whether the receiver accepted it. */
@@ -664,12 +689,13 @@ export class WebhookManager {
     }
     // Given up on: the receiver never got it, which a later gap or refresh has to say.
     s.inflight.delete(e.seq);
-    s.lost++;
+    this.lose(s, e.seq);
     s.consecutiveFailures++;
     if (s.consecutiveFailures >= this.suspendAfter) {
       s.active = false;
       // Whatever else was waiting to be retried is abandoned with it, and must not fire later by itself.
       s.epoch++;
+      for (const seq of s.inflight) this.lose(s, seq);
       s.inflight.clear();
       this.log(`webhook deliveries for ${s.id} suspended after repeated failures; a refresh reactivates them`);
     }

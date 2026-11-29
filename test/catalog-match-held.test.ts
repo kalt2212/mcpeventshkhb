@@ -309,6 +309,23 @@ describe('two accessories that cannot be told apart by name or short id', () => 
   });
 });
 
+describe('more matches than are shown', () => {
+  it('offers ids that are unique among all of them, not only the ones listed', () => {
+    const lamps = ['aaaaaaaa10', 'aaaaaaaa20', 'aaaaaaaa30', 'aaaaaaaa40', 'aaaaaaaa50', 'aaaaaaaa11'].map((id) => ({ ...accessory('Lamp'), id: id.padEnd(64, '0') }));
+    let message = '';
+    try {
+      resolveAccessory('Lamp', lamps);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/matches 6 accessories/);
+    const ids = [...message.matchAll(/id ([0-9a-z]+)\)/g)].map((m) => m[1]!);
+    expect(ids).toHaveLength(5);
+    // Every id shown names exactly one accessory.
+    for (const id of ids) expect(resolveAccessory(id, lamps).id.startsWith(id)).toBe(true);
+  });
+});
+
 describe('a mistyped accessory name', () => {
   const all = [accessory('Front Door'), accessory('Back Door'), accessory('Desk Lamp'), accessory('TV')];
   const hint = (ref: string) => {

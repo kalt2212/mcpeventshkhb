@@ -324,6 +324,8 @@ export class ChannelBridge {
 
   remove(id: string): boolean {
     if (this.pending.delete(id)) {
+      // It may be half-way through being created again: that reserved entry goes too, or it would be saved.
+      this.drop(id);
       this.persist();
       return true;
     }

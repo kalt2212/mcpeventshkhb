@@ -152,6 +152,36 @@ describe('doctor', () => {
     expect(texts(none, 'warn').join('\n')).toMatch(/Watches created by agents are lost when this server restarts.*--state/);
   });
 
+  it('for a bridge, only calls the shared server fine when it really answers as one', async () => {
+    const env = { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) };
+    const run = (outcome: string | undefined | Error) =>
+      doctor(['--connect', 'http://127.0.0.1:8765/mcp'], {
+        env,
+        checkBridge: async (url, token) => {
+          expect(url).toBe('http://127.0.0.1:8765/mcp');
+          expect(token).toBe('x'.repeat(24));
+          if (outcome instanceof Error) throw outcome;
+          return outcome;
+        },
+      });
+    expect(texts(await run(undefined), 'ok').join('\n')).toMatch(/The shared server at http:\/\/127\.0\.0\.1:8765 answers and accepts this agent's token/);
+    const rejected = await run("The shared home server at http://127.0.0.1:8765 rejected this agent's token. Tell the user to check HOMEBRIDGE_EVENTS_TOKEN.");
+    expect(rejected.find((c) => c.level === 'fail')!.fix).toMatch(/HOMEBRIDGE_EVENTS_TOKEN must hold the token/);
+    // Something answers there, but it is not this server: a 404 page must not pass for "token accepted".
+    const other = await run('The shared home server at http://127.0.0.1:8765 is not reachable right now. It may be starting or stopped; try again shortly.');
+    expect(texts(other, 'fail').join('\n')).toMatch(/not reachable/);
+    expect(report(other).exitCode).toBe(1);
+  });
+
+  it('warns when a password or token would cross the network unencrypted, and not for this machine', async () => {
+    const lan = await setup({ file: { agents: [{ name: 'claw', tokenEnv: 'T_CLAW', role: 'control', wake: { type: 'openclaw', url: 'http://192.168.1.20:18789/hooks/wake', tokenEnv: 'HOOK' } }] } }).run(['--http', '--config', 'c.json'], { ...agentsEnv, HOMEBRIDGE_URL: 'http://192.168.1.10:8581' });
+    const warnings = texts(lan, 'warn').join('\n');
+    expect(warnings).toMatch(/The Homebridge password travels unencrypted to http:\/\/192\.168\.1\.10:8581/);
+    expect(warnings).toMatch(/The wake-up token of agent "claw" travels unencrypted to http:\/\/192\.168\.1\.20:18789/);
+    const local = await setup({ file: openclaw }).run(['--http', '--config', 'c.json'], { ...agentsEnv, HOMEBRIDGE_URL: 'http://127.0.0.1:8581' });
+    expect(texts(local).join('\n')).not.toMatch(/unencrypted/);
+  });
+
   it('formats one line per check, problems with their fix, and counts them', () => {
     const { text, exitCode } = report([
       { level: 'ok', text: 'Fine.' },

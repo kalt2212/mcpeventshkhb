@@ -149,6 +149,19 @@ describe('HomebridgeSource over the UI socket', () => {
     expect(changes).toEqual(['Garage.CurrentDoorState 1->0']);
   });
 
+  it('with a UI that never announces anything, catches up with what it ignored while it was waiting', async () => {
+    await start([door(0), lamp(0)], { marker: null, trustAfterMs: 200 });
+    // A fresh list with a real change arrives unannounced, and is taken for the cache.
+    ui.state.services = [door(1), lamp(0)];
+    ui.fresh([door(1), lamp(0)]);
+    await sleep(100);
+    expect(changes).toEqual([]);
+    // Nothing else arrives. Once the wait is over, it looks for itself.
+    await sleep(400);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
+    expect(state('Front Door')).toBe(1);
+  });
+
   it('with a UI that never announces anything, starts trusting what arrives after a wait rather than staying deaf', async () => {
     await start([door(0), lamp(0)], { marker: null, trustAfterMs: 200 });
     ui.cached([door(1), lamp(0)]);

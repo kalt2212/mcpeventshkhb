@@ -57,8 +57,9 @@ export function resolveAccessory(ref: string, all: Accessory[]): Accessory {
   if (hits.length === 1) return hits[0]!;
   if (hits.length > 1) {
     const shown = hits.slice(0, 5);
-    // Long enough to tell them apart: the usual short id is exactly what failed to.
-    const n = distinctLength(shown);
+    // Long enough to tell them apart: the usual short id is exactly what failed to. Measured against
+    // every match, not only the ones listed, so that each id offered names one accessory.
+    const n = distinctLength(hits);
     throw new EventsError(ERR.InvalidParams, `"${ref}" matches ${hits.length} accessories: ${shown.map((a) => describe(a, n)).join('; ')}. Use one of these ids.`);
   }
   const needle = ref.toLowerCase();

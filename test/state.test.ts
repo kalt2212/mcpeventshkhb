@@ -277,6 +277,37 @@ describe('watches that survive a restart', () => {
     expect(saved.watches).toEqual([]);
   });
 
+  it('a watch removed while a later retry was creating it does not stay in the saved file', async () => {
+    saved = { nextId: 2, watches: [{ id: 'w1', event: 'sensor.triggered', arguments: { accessory: 'Front Door' } }] };
+    let attempts = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const inner = hubSubscribe(hub, 'openclaw');
+    const b = new ChannelBridge({
+      subscribe: async (...a) => {
+        // The first attempt fails, as when the accessory is not there yet; the second one is slow.
+        if (++attempts === 1) throw new Error('not yet');
+        await gate;
+        return inner(...a);
+      },
+      send: (content, meta) => sent.push({ content, meta }),
+      store,
+    });
+    bridges.push(b);
+    await b.restore();
+    expect(b.pendingCount).toBe(1);
+    const retrying = b.retryPending(true);
+    expect(b.remove('w1')).toBe(true);
+    // Saved at the moment of removal, and not put back when the slow attempt finishes.
+    expect(saved.watches).toEqual([]);
+    release();
+    await retrying;
+    expect(saved.watches).toEqual([]);
+    expect(b.list()).toEqual([]);
+    source.change(door.id, 'ContactSensorState', 1);
+    expect(sent).toEqual([]);
+  });
+
   it('says whether watches survive a restart', () => {
     expect(start().persistent).toBe(true);
     expect(new ChannelBridge({ subscribe: hubSubscribe(hub), send: () => {} }).persistent).toBe(false);

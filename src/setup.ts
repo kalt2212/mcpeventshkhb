@@ -48,6 +48,14 @@ function fail(message: string): never {
 
 const token = () => randomBytes(32).toString('base64url');
 
+/** An argument as a POSIX shell takes it: untouched when plain, otherwise in single quotes. */
+const sh = (v: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
+/** An argument as systemd takes it in a unit file: `%` doubled, and in double quotes when it has spaces or quotes. */
+const sd = (v: string) => {
+  const escaped = v.replace(/%/g, '%%');
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? escaped : `"${escaped.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+};
+
 const SAFETY_WATCH = {
   event: 'sensor.triggered',
   arguments: { kinds: ['leak', 'smoke', 'co'] },
@@ -101,6 +109,11 @@ export function init(argv: string[], deps: InitDeps): InitResult {
   if (!host) fail(`--for is required: openclaw, hermes, claude-code or webhook.\n\n${INIT_USAGE}`);
   if (/[\r\n]/.test(user) || user.trim() === '') fail('--homebridge-user must be a user name.');
   if (host === 'webhook' && !wakeUrl) fail('--for webhook needs --wake-url: the address your agent\'s host accepts wake-ups on.');
+  // A single agent over stdio is "control", or "security" with a flag; there is no read-only one to grant,
+  // and silently giving more than was asked would be worse than saying so.
+  if (host === 'claude-code' && role === 'read') {
+    fail('--role read is not available for claude-code: an agent connected directly over stdio can change ordinary accessories. For a read-only agent, run the shared server (--for webhook, or an "agents" list) and connect Claude Code to it with --connect.');
+  }
 
   const envFile = path.join(dir, 'server.env');
   const configFile = path.join(dir, host === 'claude-code' ? 'watches.json' : 'agents.json');
@@ -126,9 +139,15 @@ export function init(argv: string[], deps: InitDeps): InitResult {
   const watches = safety ? [SAFETY_WATCH] : [];
   let config: Record<string, unknown>;
   const steps: string[] = [];
-  const serverArgs = host === 'claude-code' ? ['--env-file', envFile, '--config', configFile, '--state', stateFile] : ['--http', '--env-file', envFile, '--config', configFile, '--state', stateFile];
-  const command = `homebridge-events-mcp ${serverArgs.join(' ')}`;
-  const loadEnv = `set -a; . ${envFile}; set +a`;
+  const serverArgs =
+    host === 'claude-code'
+      ? ['--env-file', envFile, '--config', configFile, '--state', stateFile, ...(role === 'security' ? ['--allow-security-control'] : [])]
+      : ['--http', '--env-file', envFile, '--config', configFile, '--state', stateFile];
+  const shellArgs = serverArgs.map(sh).join(' ');
+  const command = `homebridge-events-mcp ${shellArgs}`;
+  // Reads one value out of the env file. The file is never sourced: a shell would expand what is in the
+  // password, and then hand the commands below something different from what the server reads.
+  const fromEnv = (name: string) => `${name}=$(sed -n 's/^${name}=//p' ${sh(envFile)})`;
 
   if (host === 'claude-code') {
     config = { watches };
@@ -157,7 +176,7 @@ After=network-online.target homebridge.service
 Wants=network-online.target
 
 [Service]
-ExecStart=${deps.nodePath} ${deps.cliPath} ${serverArgs.join(' ')}
+ExecStart=${sd(deps.nodePath)} ${sd(deps.cliPath)} ${serverArgs.map(sd).join(' ')}
 User=${deps.user}
 Restart=always
 RestartSec=5
@@ -165,7 +184,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=${dir}
+ReadWritePaths=${sd(dir)}
 
 [Install]
 WantedBy=multi-user.target
@@ -183,7 +202,7 @@ WantedBy=multi-user.target
   }
 
   if (!password) steps.push(`Put the password of the Homebridge user "${user}" in ${envFile} (HOMEBRIDGE_PASSWORD=).`);
-  steps.push(`Check everything:\n     homebridge-events-mcp doctor ${serverArgs.join(' ')}`);
+  steps.push(`Check everything:\n     homebridge-events-mcp doctor ${shellArgs}`);
 
   if (host === 'claude-code') {
     const snippet = JSON.stringify({ mcpServers: { 'homebridge-events': { command: 'homebridge-events-mcp', args: serverArgs } } }, null, 2);
@@ -192,7 +211,7 @@ WantedBy=multi-user.target
   } else {
     const start = [deps.container ? 'Start it: start the container without arguments; it runs the server with this configuration.' : `Start it:\n     ${command}`];
     if (service) {
-      start.push(`   or as a service that starts with the machine:\n     sudo cp ${unitFile} /etc/systemd/system/\n     sudo systemctl enable --now homebridge-events-mcp`);
+      start.push(`   or as a service that starts with the machine:\n     sudo cp ${sh(unitFile)} /etc/systemd/system/\n     sudo systemctl enable --now homebridge-events-mcp`);
     } else if (fromNpx && !deps.container) {
       start.push('   To run it as a service, install it for good first (npm install -g homebridge-events-mcp) and run init again from there.');
     }
@@ -201,7 +220,8 @@ WantedBy=multi-user.target
       steps.push(
         [
           'Connect OpenClaw (once, on the machine where it runs):',
-          `     ${loadEnv}`,
+          `     ${fromEnv('OPENCLAW_HOOK_TOKEN')}`,
+          `     ${fromEnv(tokenEnv)}`,
           '     openclaw config set hooks.enabled true',
           '     openclaw config set hooks.token "$OPENCLAW_HOOK_TOKEN"',
           `     openclaw mcp add home --url http://127.0.0.1:8765/mcp --transport streamable-http --header "Authorization=Bearer $${tokenEnv}"`,
@@ -239,7 +259,7 @@ WantedBy=multi-user.target
         ].join('\n'),
       );
     }
-    steps.push('Confirm that a wake-up really reaches the agent (this starts one agent run):\n     homebridge-events-mcp doctor ' + serverArgs.join(' ') + ' --test-wake');
+    steps.push(`Confirm that a wake-up really reaches the agent (this starts one agent run):\n     homebridge-events-mcp doctor ${shellArgs} --test-wake`);
   }
   steps.push(
     [`Tell your agent what you care about. For example:`, ...EXAMPLES.map((e) => `     ${e}`), ...(safety ? [`   A leak, smoke or carbon monoxide alarm already wakes it: that watch is in ${path.basename(configFile)}.`] : [])].join('\n'),

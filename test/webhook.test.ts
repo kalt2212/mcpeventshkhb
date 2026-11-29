@@ -265,6 +265,46 @@ describe('WebhookManager', () => {
     expect(delivered.map((p) => p.body.data.accessoryName)).toEqual(['Front Door', 'Front Door', 'Front Door', 'Hall Motion']);
   });
 
+  it('a refresh after a suspension still reports a loss from before the cursor, and one made by the replay itself', async () => {
+    const first = await subscribe(alice, { name: 'accessory.changed' });
+    // Seven in a minute: the seventh is lost to the limit, before anything fails.
+    for (let i = 0; i < 7; i++) {
+      source.change(door.id, 'ContactSensorState', i % 2 ? 0 : 1);
+      vi.advanceTimersByTime(2100);
+      await settle();
+    }
+    const afterBurst = hub.log.cursorNow();
+    vi.advanceTimersByTime(60_000);
+    // The endpoint goes down altogether: the gap that would have announced that loss is refused too.
+    respond = () => ({ status: 500, body: '' });
+    for (let i = 0; i < 3; i++) {
+      source.change(motion.id, 'MotionDetected', i % 2 ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    respond = echo;
+    // The client's cursor is past the event the limit dropped, so the replay cannot bring it back.
+    const refreshed = await subscribe(alice, { name: 'accessory.changed', cursor: afterBurst });
+    expect(refreshed.truncated).toBe(true);
+    expect(first.id).toBe(refreshed.id);
+
+    // And a replay longer than the limit allows says so in the same answer.
+    vi.advanceTimersByTime(120_000);
+    respond = (body) => (body.type ? echo(body) : { status: 500, body: '' });
+    for (let i = 0; i < 3; i++) {
+      source.change(leak.id, 'StatusActive', i);
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    const from = hub.log.cursorNow();
+    for (let i = 0; i < 9; i++) {
+      source.change(door.id, 'ContactSensorState', i % 2 ? 0 : 1);
+      vi.advanceTimersByTime(2100);
+    }
+    respond = echo;
+    const replayed = await subscribe(alice, { name: 'accessory.changed', cursor: from });
+    expect(replayed.deliveryStatus).toMatchObject({ active: false });
+    expect(replayed.truncated).toBe(true);
+  });
+
   it('a retry that was waiting when deliveries were suspended does not fire later on its own', async () => {
     await subscribe(alice, { name: 'accessory.changed' });
     respond = (body) => (body.type ? echo(body) : { status: 500, body: '' });

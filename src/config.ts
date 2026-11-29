@@ -83,6 +83,32 @@ Opening the shared server to cloud-hosted agents (ChatGPT, Grok). OFF by default
 
 export class ConfigError extends Error {}
 
+/**
+ * Where a URL leads, if what is sent to it crosses the network unencrypted:
+ * plain HTTP to anything but this machine. Undefined otherwise.
+ */
+export function plainHttpTo(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) ? u.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The start-up warnings about credentials that travel unencrypted. Homebridge itself serves plain HTTP on a home network, so these are warnings, not refusals. */
+export function cleartextWarnings(config: Config): string[] {
+  const out: string[] = [];
+  const hb = config.bridge ? undefined : plainHttpTo(config.url);
+  if (hb) out.push(`The Homebridge password travels unencrypted to ${hb}. That is how Homebridge's own interface works on a home network; never do this across the internet.`);
+  for (const [agent, wake] of config.http?.wake ?? []) {
+    const where = plainHttpTo(wake.target.url);
+    // A Hermes target is only signed: its secret never travels.
+    if (where && 'token' in wake.target && wake.target.token) out.push(`The wake-up token of agent "${agent}" travels unencrypted to ${where}. Keep that on a network you trust, or use an https:// address.`);
+  }
+  return out;
+}
+
 function fail(message: string): never {
   throw new ConfigError(message);
 }

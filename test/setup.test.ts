@@ -47,6 +47,11 @@ describe('init', () => {
     expect(text).toContain(`homebridge-events-mcp doctor --http --env-file ${dir}/server.env --config ${dir}/agents.json --state ${dir}/state.json`);
     expect(text).toMatch(/openclaw config set hooks\.token "\$OPENCLAW_HOOK_TOKEN"/);
     expect(text).toMatch(/openclaw mcp add home --url http:\/\/127\.0\.0\.1:8765\/mcp --transport streamable-http --header "Authorization=Bearer \$HB_TOKEN_OPENCLAW"/);
+    // Only the two tokens are read out of the file; it is never sourced, so the shell never gets to
+    // interpret the password in it.
+    expect(text).toContain(`OPENCLAW_HOOK_TOKEN=$(sed -n 's/^OPENCLAW_HOOK_TOKEN=//p' ${dir}/server.env)`);
+    expect(text).toContain(`HB_TOKEN_OPENCLAW=$(sed -n 's/^HB_TOKEN_OPENCLAW=//p' ${dir}/server.env)`);
+    expect(text).not.toMatch(/set -a|\. \//);
     expect(text).not.toMatch(/HOMEBRIDGE_PASSWORD=/);
   });
 
@@ -102,6 +107,35 @@ describe('init', () => {
     const config = load();
     expect([...config.http!.agents.values()]).toEqual([{ name: 'agent', role: 'read' }]);
     expect(config.http!.wake.get('agent')!.target).toEqual({ type: 'webhook', url: 'http://127.0.0.1:9999/wake', token: envOf().WAKE_TOKEN });
+  });
+
+  it('keeps a folder with spaces in one piece, in the commands it prints and in the service', () => {
+    const spaced = path.join(path.dirname(dir), 'Home Events');
+    const { text } = init(['--dir', spaced, '--for', 'openclaw'], { env: { HOMEBRIDGE_PASSWORD: 'pw' }, homedir: '/home/pi', cliPath: '/opt/my apps/cli.js', nodePath: '/usr/bin/node', user: 'pi' });
+    expect(text).toContain(`homebridge-events-mcp doctor --http --env-file '${spaced}/server.env' --config '${spaced}/agents.json' --state '${spaced}/state.json'`);
+    expect(text).toContain(`sudo cp '${spaced}/homebridge-events-mcp.service' /etc/systemd/system/`);
+    const unit = readFileSync(path.join(spaced, 'homebridge-events-mcp.service'), 'utf8');
+    expect(unit).toContain(`ExecStart=/usr/bin/node "/opt/my apps/cli.js" --http --env-file "${spaced}/server.env" --config "${spaced}/agents.json" --state "${spaced}/state.json"`);
+    expect(unit).toContain(`ReadWritePaths="${spaced}"`);
+  });
+
+  it('writes a password with shell characters so that every reader gets the same value', () => {
+    for (const password of ['$HOME and `id`', 'it\'s "quoted" $x', 'a\\b #c']) {
+      rmSync(dir, { recursive: true, force: true });
+      run(['--for', 'openclaw'], { HOMEBRIDGE_PASSWORD: password });
+      expect(load(['--port', '9000']).password, password).toBe(password);
+    }
+  });
+
+  it('for Claude Code, grants exactly the role that was asked for, or refuses', () => {
+    // A single stdio agent can be control (the default) or security; there is no read-only one to give.
+    expect(() => run(['--for', 'claude-code', '--role', 'read'])).toThrow(/--role read is not available for claude-code/);
+    expect(existsSync(dir)).toBe(false);
+    const { text } = run(['--for', 'claude-code', '--role', 'security'], { HOMEBRIDGE_PASSWORD: 'pw' });
+    const snippet = JSON.parse(/```json\n([\s\S]*?)```/.exec(text)![1]!);
+    const args: string[] = snippet.mcpServers['homebridge-events'].args;
+    expect(args).toContain('--allow-security-control');
+    expect(loadConfig(args, {}, (p) => readFileSync(p, 'utf8')).agent.role).toBe('security');
   });
 
   it('sets up Claude Code without a shared server', () => {

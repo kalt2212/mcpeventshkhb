@@ -12,6 +12,8 @@ const NO_TIMEOUT = 2 ** 31 - 1;
 /** Errors that mean "this subscription is wrong", as opposed to "the server is away". */
 const FATAL = new Set<number>([ERR.InvalidParams, ERR.NotFound, ERR.Forbidden, ERR.ResourceExhausted, ERR.Unsupported]);
 
+/** How long a tool listing waits for the shared server before answering with the local tools alone. */
+const LIST_DEADLINE_MS = 3000;
 /** How often the shared server is asked to show that a quiet stream is still alive. */
 const HEARTBEAT_MS = 15_000;
 
@@ -106,6 +108,11 @@ export class RemoteHome {
 
   async connect(): Promise<void> {
     await this.main();
+  }
+
+  /** Closes the connection used for tool calls. It is reopened on demand. */
+  close(): void {
+    this.drop();
   }
 
   async listTools(): Promise<Array<Record<string, unknown>>> {
@@ -259,7 +266,9 @@ export function buildBridgeServer(remote: RemoteHome, channel: ChannelBridge, ve
     }));
     let shared: Array<Record<string, unknown>> = [];
     try {
-      shared = await remote.listTools();
+      // A shared server that accepts the connection and then says nothing must not keep the agent's host
+      // from learning the tools that live here. If it answers later, the next listing has them all.
+      shared = await Promise.race([remote.listTools(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('no answer')), LIST_DEADLINE_MS).unref?.())]);
     } catch {
       // Still offer the local tools; calls will explain that the shared server is away.
     }

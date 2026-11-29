@@ -37,6 +37,10 @@ describe('the bridge when the shared server does not answer', () => {
       const init = await session.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code-like', version: '0' } });
       expect(Date.now() - started).toBeLessThan(8000);
       expect(init.result.capabilities.experimental).toHaveProperty('claude/channel');
+      session.notify('notifications/initialized');
+      // The tools that live in the bridge are listed too, without waiting on the silent server.
+      const listed = await session.request('tools/list');
+      expect(listed.result.tools.map((t: { name: string }) => t.name).sort()).toEqual(['list_watches', 'unwatch_event', 'watch_event']);
     } finally {
       await session.close().catch(() => {});
     }

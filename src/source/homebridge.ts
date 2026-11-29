@@ -252,8 +252,12 @@ export class HomebridgeSource implements AccessorySource {
       fresh = true;
     });
     // A UI that announces nothing must not leave us deaf: after a while, what arrives is taken as it is.
+    // Whatever it sent meanwhile was ignored as possibly its cache, so the state is read once more
+    // over REST to catch up with any real change among it.
     const trust = setTimeout(() => {
+      if (fresh || this.socket !== socket) return;
       fresh = true;
+      void this.refresh().catch(() => {});
     }, this.opts.trustAfterMs ?? 10_000);
     trust.unref?.();
     socket.on('connect', () => socket.emit('get-accessories'));

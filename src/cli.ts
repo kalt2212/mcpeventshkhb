@@ -6,7 +6,7 @@ import type { McpServer, Server } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { buildBridgeServer, redact, RemoteHome } from './bridge.js';
 import { addFixedWatches, ChannelBridge, hubSubscribe, type Subscribe, type WatchInput } from './channel.js';
-import { ConfigError, loadConfig, USAGE, type Config } from './config.js';
+import { cleartextWarnings, ConfigError, loadConfig, USAGE, type Config } from './config.js';
 import { doctor, DOCTOR_USAGE, report } from './doctor.js';
 import { EventEngine } from './engine.js';
 import { startHttpServer } from './http.js';
@@ -132,6 +132,7 @@ async function main(): Promise<void> {
     return;
   }
 
+  for (const warning of cleartextWarnings(config)) log(`WARNING: ${warning}`);
   const source = new HomebridgeSource({ url: config.url, username: config.username, password: config.password, log });
   const hub = new Hub({
     source,
