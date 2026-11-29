@@ -1,13 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { startHomebridge, until, type TestHomebridge } from '../helpers/homebridge.js';
+import { RawStdio } from '../helpers/rawStdio.js';
 
 const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/cli.js');
 const Any = z.any();
@@ -22,67 +22,21 @@ afterAll(async () => {
   await hb?.stop();
 });
 
-/** Speaks newline-delimited JSON-RPC to the CLI the way a 2025-era client such as Claude Code does. */
-class RawStdio {
-  readonly messages: any[] = [];
-  private child: ChildProcess;
-  private nextId = 1;
-
-  constructor(args: string[] = []) {
-    this.child = spawn('node', [cli, ...args], { env: env(), stdio: ['pipe', 'pipe', 'ignore'] });
-    createInterface({ input: this.child.stdout! }).on('line', (line) => {
-      if (line.trim()) this.messages.push(JSON.parse(line));
-    });
-  }
-
-  notify(method: string, params?: unknown) {
-    this.child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method, ...(params ? { params } : {}) }) + '\n');
-  }
-
-  async request(method: string, params?: unknown): Promise<any> {
-    const id = this.nextId++;
-    this.child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }) + '\n');
-    await until(() => this.messages.some((m) => m.id === id), 10_000, `the reply to ${method}`);
-    return this.messages.find((m) => m.id === id);
-  }
-
-  async tool(name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean }> {
-    const reply = await this.request('tools/call', { name, arguments: args });
-    return { text: reply.result.content[0].text, isError: Boolean(reply.result.isError) };
-  }
-
-  channelEvents() {
-    return this.messages.filter((m) => m.method === 'notifications/claude/channel').map((m) => m.params);
-  }
-
-  /** Closes stdin and reports the exit code, the way a client ends a stdio session. */
-  async close(): Promise<number | null> {
-    const exited = new Promise<number | null>((resolve) => this.child.once('exit', resolve));
-    this.child.stdin!.end();
-    const code = await Promise.race([exited, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), 5000))]);
-    if (code === 'timeout') {
-      this.child.kill('SIGKILL');
-      throw new Error('the server did not exit after stdin closed');
-    }
-    return code;
-  }
-}
-
 describe('as a Claude Code channel (2025-era stdio)', () => {
   let session: RawStdio;
 
   beforeAll(async () => {
-    session = new RawStdio();
+    session = new RawStdio(cli, [], env());
     const init = await session.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code-like', version: '0' } });
     expect(init.result.capabilities.experimental).toHaveProperty('claude/channel');
     expect(init.result.instructions).toMatch(/untrusted/);
     session.notify('notifications/initialized');
   });
 
-  it('offers the nine tools', async () => {
+  it('offers the ten tools', async () => {
     const reply = await session.request('tools/list');
     expect(reply.result.tools.map((t: any) => t.name).sort()).toEqual(
-      ['get_accessory', 'list_accessories', 'list_event_types', 'list_watches', 'recent_events', 'set_accessory', 'unwatch_event', 'wait_for_event', 'watch_event'].sort(),
+      ['claim_event', 'get_accessory', 'list_accessories', 'list_event_types', 'list_watches', 'recent_events', 'set_accessory', 'unwatch_event', 'wait_for_event', 'watch_event'].sort(),
     );
   });
 
@@ -202,7 +156,7 @@ describe('HTTP mode', () => {
     await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
     try {
       const tools = await client.listTools();
-      expect(tools.tools.map((t) => t.name).sort()).toEqual(['get_accessory', 'list_accessories', 'list_event_types', 'recent_events', 'set_accessory', 'wait_for_event']);
+      expect(tools.tools.map((t) => t.name).sort()).toEqual(['claim_event', 'get_accessory', 'list_accessories', 'list_event_types', 'recent_events', 'set_accessory', 'wait_for_event']);
       const start = (await client.request({ method: 'events/poll', params: { name: 'sensor.triggered', cursor: null } }, Any)) as any;
       await hb.control('Front Door', 0);
       await new Promise((r) => setTimeout(r, 2200));

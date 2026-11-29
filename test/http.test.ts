@@ -1,0 +1,160 @@
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import type { Agent } from '../src/agents.js';
+import { startHttpServer } from '../src/http.js';
+import { Hub } from '../src/hub.js';
+import type { Accessory } from '../src/types.js';
+import { fakeAccessory, FakeSource } from './helpers/fakeSource.js';
+
+const Any = z.any();
+const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+const until = async (check: () => boolean, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out');
+    await tick(20);
+  }
+};
+
+const TOKENS = { alice: 'alice-token-0123456789', bob: 'bob-token-0123456789ab', reader: 'reader-token-012345678' };
+
+describe('HTTP server shared by several agents', () => {
+  let source: FakeSource;
+  let hub: Hub;
+  let url: URL;
+  let close: () => Promise<void>;
+  let door: Accessory;
+  let lamp: Accessory;
+  const clients: Client[] = [];
+
+  const connect = async (who: keyof typeof TOKENS) => {
+    const client = new Client({ name: who, version: '0' });
+    await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${TOKENS[who]}` } } }));
+    clients.push(client);
+    return client;
+  };
+  const tool = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
+    const r = (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean };
+    return { text: r.content[0]!.text, isError: Boolean(r.isError) };
+  };
+
+  beforeEach(async () => {
+    source = new FakeSource();
+    door = source.add(fakeAccessory('Front Door', 'ContactSensor', 'ContactSensorState', 0));
+    lamp = source.add(fakeAccessory('Desk Lamp', 'Switch', 'On', 0, { format: 'bool', canWrite: true }));
+    hub = new Hub({ source });
+    const agents = new Map<string, Agent>([
+      [TOKENS.alice, { name: 'alice', role: 'control' }],
+      [TOKENS.bob, { name: 'bob', role: 'control' }],
+      [TOKENS.reader, { name: 'reader', role: 'read' }],
+    ]);
+    const started = await startHttpServer(hub, { host: '127.0.0.1', port: 0, agents, version: '0' });
+    url = new URL(`http://127.0.0.1:${started.port}/mcp`);
+    close = started.close;
+  });
+
+  afterEach(async () => {
+    for (const c of clients.splice(0)) await c.close().catch(() => {});
+    await close();
+  });
+
+  it('rejects a missing or wrong token', async () => {
+    const post = (headers: Record<string, string>) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: '{}' });
+    expect((await post({})).status).toBe(401);
+    expect((await post({ authorization: 'Bearer nope' })).status).toBe(401);
+    expect((await post({ authorization: TOKENS.alice })).status).toBe(401);
+  });
+
+  it('rejects a request whose Host header is not local', async () => {
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKENS.alice}`, host: 'evil.example' }, body: '{}' });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('tells each agent who it is', async () => {
+    const alice = await connect('alice');
+    const reader = await connect('reader');
+    expect(alice.getInstructions()).toMatch(/agent "alice" with role "control"/);
+    expect(reader.getInstructions()).toMatch(/agent "reader" with role "read"/);
+  });
+
+  it('offers the shared tools but not the channel tools', async () => {
+    const alice = await connect('alice');
+    const names = (await alice.listTools()).tools.map((t) => t.name).sort();
+    expect(names).toEqual(['claim_event', 'get_accessory', 'list_accessories', 'list_event_types', 'recent_events', 'set_accessory', 'wait_for_event']);
+  });
+
+  it('enforces each agent\'s role', async () => {
+    const reader = await connect('reader');
+    const refused = await tool(reader, 'set_accessory', { accessory: 'Desk Lamp', characteristic: 'On', value: true });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toMatch(/read-only/);
+    expect(lamp.values.On).toBe(0);
+    const alice = await connect('alice');
+    expect((await tool(alice, 'set_accessory', { accessory: 'Desk Lamp', characteristic: 'On', value: true })).isError).toBe(false);
+  });
+
+  it('does not wake one agent for a change another agent made, and says who made it', async () => {
+    const alice = await connect('alice');
+    const bob = await connect('bob');
+    const start = (await bob.request({ method: 'events/poll', params: { name: 'accessory.changed', cursor: null } }, Any)) as any;
+    await tool(alice, 'set_accessory', { accessory: 'Desk Lamp', characteristic: 'On', value: true });
+    const quiet = (await bob.request({ method: 'events/poll', params: { name: 'accessory.changed', cursor: start.cursor } }, Any)) as any;
+    expect(quiet.events).toEqual([]);
+    const all = (await bob.request({ method: 'events/poll', params: { name: 'accessory.changed', arguments: { includeAgentCaused: true }, cursor: start.cursor } }, Any)) as any;
+    expect(all.events[0].data).toMatchObject({ accessoryName: 'Desk Lamp', causedBy: 'alice' });
+  });
+
+  it('lets only one agent claim an event that both received', async () => {
+    const alice = await connect('alice');
+    const bob = await connect('bob');
+    const waits = [alice, bob].map((c) => tool(c, 'wait_for_event', { event: 'sensor.triggered', timeoutSeconds: 5 }));
+    await tick(100);
+    source.change(door.id, 'ContactSensorState', 1);
+    const [a, b] = (await Promise.all(waits)).map((r) => JSON.parse(r.text));
+    expect(a.eventId).toBe(b.eventId);
+    const claims = await Promise.all([tool(alice, 'claim_event', { eventId: a.eventId, note: 'on it' }), tool(bob, 'claim_event', { eventId: b.eventId })]);
+    const texts = claims.map((c) => c.text);
+    expect(texts.filter((t) => t.startsWith('Claimed.'))).toHaveLength(1);
+    expect(texts.filter((t) => t.startsWith('Already claimed by'))).toHaveLength(1);
+  });
+
+  it('releases a stream and its held watch when the client closes', async () => {
+    const before = hub.log.listenerCount;
+    const alice = await connect('alice');
+    const params = { name: 'state.held', arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600 }, cursor: null };
+    void alice.request({ method: 'events/stream', params }, Any, { timeout: 60_000 }).catch(() => undefined);
+    await until(() => hub.log.listenerCount === before + 1);
+    expect(hub.held.size).toBe(1);
+    await alice.close();
+    await until(() => hub.log.listenerCount === before);
+    expect(hub.held.size).toBe(0);
+  });
+
+  for (const era of ['2025-06-18', '2026-07-28']) {
+    it(`releases a stream when the connection is dropped without a clean cancel (${era})`, async () => {
+      const before = hub.log.listenerCount;
+      const abort = new AbortController();
+      const modern = era === '2026-07-28';
+      const meta = modern
+        ? {
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': era,
+              'io.modelcontextprotocol/clientInfo': { name: 'raw', version: '0' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          }
+        : {};
+      const res = await fetch(url, {
+        method: 'POST',
+        signal: abort.signal,
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${TOKENS.alice}`, 'mcp-protocol-version': era, ...(modern ? { 'mcp-method': 'events/stream' } : {}) },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'events/stream', params: { name: 'sensor.triggered', cursor: null, ...meta } }),
+      });
+      expect(res.status).toBe(200);
+      await until(() => hub.log.listenerCount === before + 1);
+      abort.abort();
+      await until(() => hub.log.listenerCount === before);
+    });
+  }
+});

@@ -15,7 +15,7 @@ const messageOf = (fn: () => unknown) => {
 
 describe('loadConfig', () => {
   it('reads the environment with safe defaults', () => {
-    expect(loadConfig([], env)).toEqual({ url: 'http://hb:8581', username: 'admin', password: 'pw', allowSecurityControl: false, protectedAccessories: [], numericSteps: {}, watches: [] });
+    expect(loadConfig([], env)).toEqual({ url: 'http://hb:8581', username: 'admin', password: 'pw', agent: { name: 'local', role: 'control' }, protectedAccessories: [], numericSteps: {}, watches: [] });
   });
   it('names the missing variable', () => {
     expect(messageOf(() => loadConfig([], { ...env, HOMEBRIDGE_URL: '' }))).toMatch(/^HOMEBRIDGE_URL is not set/);
@@ -25,10 +25,11 @@ describe('loadConfig', () => {
   it('refuses HTTP mode without a real token', () => {
     expect(messageOf(() => loadConfig(['--http'], env))).toMatch(/HOMEBRIDGE_EVENTS_TOKEN/);
     expect(messageOf(() => loadConfig(['--http'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'short' }))).toMatch(/at least 16/);
-    expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, token: 'x'.repeat(24) });
+    expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, agents: new Map([['x'.repeat(24), { name: 'default', role: 'control' }]]) });
   });
   it('reads flags', () => {
-    expect(loadConfig(['--allow-security-control'], env).allowSecurityControl).toBe(true);
+    expect(loadConfig(['--allow-security-control', '--agent', 'salon'], env).agent).toEqual({ name: 'salon', role: 'security' });
+    expect(messageOf(() => loadConfig(['--agent', 'not valid!'], env))).toMatch(/--agent must be/);
     expect(messageOf(() => loadConfig(['--frobnicate'], env))).toMatch(/Unknown option --frobnicate/);
     expect(messageOf(() => loadConfig(['--port', 'abc'], env))).toMatch(/--port must be/);
     expect(messageOf(() => loadConfig(['--config'], env))).toMatch(/--config needs a value/);
@@ -48,5 +49,34 @@ describe('loadConfig', () => {
     expect(messageOf(() => loadConfig(['--config', 'c.json'], env, file('{"wathces":[]}')))).toMatch(/unknown key "wathces".*Valid keys/);
     expect(messageOf(() => loadConfig(['--config', 'c.json'], env, file('{"watches":[{"event":"door.opened"}]}')))).toMatch(/watches\[0\]: Unknown event type/);
     expect(messageOf(() => loadConfig(['--config', 'c.json'], env, file('{"numericSteps":{"X":0}}')))).toMatch(/positive numbers/);
+  });
+
+  it('reads named agents with their own tokens and roles for the shared server', () => {
+    const agents = [
+      { name: 'salon', tokenEnv: 'T_SALON', role: 'control' },
+      { name: 'guardia', tokenEnv: 'T_GUARDIA', role: 'security' },
+      { name: 'informes', tokenEnv: 'T_INFORMES', role: 'read' },
+    ];
+    const tokens = { T_SALON: 'salon-secret-0123456', T_GUARDIA: 'guardia-secret-01234', T_INFORMES: 'informes-secret-0123' };
+    const c = loadConfig(['--http', '--config', 'c.json'], { ...env, ...tokens }, file(JSON.stringify({ agents })));
+    expect([...c.http!.agents.entries()]).toEqual([
+      ['salon-secret-0123456', { name: 'salon', role: 'control' }],
+      ['guardia-secret-01234', { name: 'guardia', role: 'security' }],
+      ['informes-secret-0123', { name: 'informes', role: 'read' }],
+    ]);
+    const bad = (list: unknown, extra: Record<string, string> = tokens) => messageOf(() => loadConfig(['--http', '--config', 'c.json'], { ...env, ...extra }, file(JSON.stringify({ agents: list }))));
+    expect(bad([{ name: 'salon', tokenEnv: 'T_SALON', role: 'admin' }])).toMatch(/role must be one of: read, control, security/);
+    expect(bad([agents[0], { ...agents[1], name: 'salon' }])).toMatch(/used twice/);
+    expect(bad([agents[0], { ...agents[1], tokenEnv: 'T_SALON' }])).toMatch(/same token as another agent/);
+    expect(bad([{ name: 'x', tokenEnv: 'T_MISSING', role: 'read' }])).toMatch(/T_MISSING must hold a secret/);
+    expect(bad([{ name: 'x', tokenEnv: 'literal token value', role: 'read' }])).toMatch(/NAME of an environment variable/);
+    expect(messageOf(() => loadConfig(['--config', 'c.json'], { ...env, ...tokens }, file(JSON.stringify({ agents }))))).toMatch(/start it with --http/);
+  });
+  it('reads bridge mode, which needs no Homebridge credentials', () => {
+    const c = loadConfig(['--connect', 'http://127.0.0.1:8765/mcp', '--agent', 'salon'], { HOMEBRIDGE_EVENTS_TOKEN: 'salon-secret-0123456' });
+    expect(c.bridge).toEqual({ url: 'http://127.0.0.1:8765/mcp', token: 'salon-secret-0123456' });
+    expect(messageOf(() => loadConfig(['--connect', 'http://x/mcp'], {}))).toMatch(/needs HOMEBRIDGE_EVENTS_TOKEN/);
+    expect(messageOf(() => loadConfig(['--connect', 'localhost:8765'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(20) }))).toMatch(/must be an http/);
+    expect(messageOf(() => loadConfig(['--connect', 'http://x/mcp', '--http'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(20) }))).toMatch(/cannot be combined/);
   });
 });

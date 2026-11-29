@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { io, type Socket } from 'socket.io-client';
-import { sanitizeText } from '../sanitize.js';
+import { sanitizeText, sanitizeValue } from '../sanitize.js';
 import type { Accessory, AccessorySource, Characteristic, RawChange, SourceStatus, Value } from '../types.js';
 
 interface UiCharacteristic {
@@ -29,6 +29,10 @@ interface UiRoom {
 
 const HOUSEKEEPING = new Set(['ProtocolInformation', 'AccessoryInformation']);
 const MAX_BACKOFF_MS = 30_000;
+/** A host that accepts the connection and then says nothing must not stall a retry or a tool call. */
+const REQUEST_TIMEOUT_MS = 10_000;
+/** How long an accessory may be absent from Homebridge before it is forgotten. */
+const FORGET_AFTER_MS = 10 * 60_000;
 
 export interface HomebridgeSourceOptions {
   url: string;
@@ -52,6 +56,7 @@ export class HomebridgeSource implements AccessorySource {
   private token = '';
   private snapshot = new Map<string, Accessory>();
   private rooms = new Map<string, string>();
+  private missingSince = new Map<string, number>();
   private socket?: Socket;
   private retry?: ReturnType<typeof setTimeout>;
   private backoff = 1000;
@@ -130,8 +135,23 @@ export class HomebridgeSource implements AccessorySource {
     if (!res.ok) throw new Error(`Homebridge returned HTTP ${res.status} for the accessory list. Is it running in insecure mode (-I)?`);
     const services = (await res.json()) as UiService[];
     await this.loadRooms();
+    // Right after Homebridge restarts, its UI answers before the accessories are back.
+    // Forgetting them at that moment would hide every change that happened while it was
+    // down, so an accessory is only dropped once it has stayed missing for a while.
     const seen = new Set(services.map((s) => s.uniqueId));
-    for (const id of [...this.snapshot.keys()]) if (!seen.has(id)) this.snapshot.delete(id);
+    const now = Date.now();
+    for (const id of [...this.snapshot.keys()]) {
+      if (seen.has(id)) {
+        this.missingSince.delete(id);
+        continue;
+      }
+      const since = this.missingSince.get(id) ?? now;
+      this.missingSince.set(id, since);
+      if (now - since > FORGET_AFTER_MS) {
+        this.snapshot.delete(id);
+        this.missingSince.delete(id);
+      }
+    }
     this.apply(services);
     this.loaded = true;
   }
@@ -159,6 +179,7 @@ export class HomebridgeSource implements AccessorySource {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ username: this.opts.username, password: this.opts.password }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (e) {
       throw unreachable(this.base, e);
@@ -176,6 +197,7 @@ export class HomebridgeSource implements AccessorySource {
         return await fetch(`${this.base}${path}`, {
           ...init,
           headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
       } catch (e) {
         throw unreachable(this.base, e);
@@ -267,13 +289,13 @@ export class HomebridgeSource implements AccessorySource {
     const info = service.accessoryInformation ?? {};
     const name = sanitizeText(service.serviceName) || sanitizeText(info.Name) || service.uniqueId.slice(0, 8);
     const characteristics: Characteristic[] = (service.serviceCharacteristics ?? []).map((c) => ({
-      type: c.type,
-      value: c.value,
-      format: c.format,
+      type: sanitizeText(c.type),
+      value: sanitizeValue(c.value),
+      format: sanitizeText(c.format),
       canWrite: Boolean(c.canWrite),
       ...(typeof c.minValue === 'number' ? { minValue: c.minValue } : {}),
       ...(typeof c.maxValue === 'number' ? { maxValue: c.maxValue } : {}),
-      ...(c.unit ? { unit: c.unit } : {}),
+      ...(c.unit ? { unit: sanitizeText(c.unit) } : {}),
     }));
     const room = this.rooms.get(service.uniqueId);
     return {
@@ -281,7 +303,8 @@ export class HomebridgeSource implements AccessorySource {
       name,
       serviceType: sanitizeText(service.type) || 'Unknown',
       ...(room ? { room } : {}),
-      values: { ...(service.values ?? {}) },
+      // Sanitise where data enters, so nothing downstream ever sees raw text from the home.
+      values: Object.fromEntries(Object.entries(service.values ?? {}).map(([k, v]) => [sanitizeText(k), sanitizeValue(v)])),
       characteristics,
     };
   }

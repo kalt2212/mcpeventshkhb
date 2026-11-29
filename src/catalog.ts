@@ -28,6 +28,8 @@ export interface Subscription {
   characteristic?: string;
   equals?: Value;
   forSeconds?: number;
+  /** Also deliver ordinary changes that another agent caused. Off by default to avoid agents waking each other in loops. */
+  includeAgentCaused?: boolean;
 }
 
 const SENSOR_KINDS: SensorKind[] = ['contact', 'motion', 'occupancy', 'leak', 'smoke', 'co'];
@@ -35,6 +37,11 @@ const SENSOR_KINDS: SensorKind[] = ['contact', 'motion', 'occupancy', 'leak', 's
 const accessoryArg = { type: 'string', description: 'Accessory name (case-insensitive, exact) or id from list_accessories.' };
 const roomArg = { type: 'string', description: 'Room name as shown in the Homebridge UI layout.' };
 const valueSchema = { type: ['string', 'number', 'boolean', 'null'] };
+const agentCausedArg = {
+  type: 'boolean',
+  description:
+    'Also deliver ordinary changes caused by an agent through set_accessory. Default false, so agents do not wake each other in loops. Security, leak, smoke and CO events are always delivered.',
+};
 
 const payloadSchema = {
   type: 'object',
@@ -49,6 +56,7 @@ const payloadSchema = {
     value: valueSchema,
     kind: { type: 'string', enum: SENSOR_KINDS },
     heldSeconds: { type: 'number' },
+    causedBy: { type: 'string', description: 'Agent whose set_accessory call caused this change. Absent for physical changes.' },
   },
   required: ['summary', 'accessoryId', 'accessoryName', 'serviceType', 'characteristic', 'value'],
 };
@@ -59,6 +67,7 @@ const sensorInput = {
     kinds: { type: 'array', items: { type: 'string', enum: SENSOR_KINDS }, description: 'Only these sensor kinds. Omit for all.' },
     accessory: accessoryArg,
     room: roomArg,
+    includeAgentCaused: agentCausedArg,
   },
   additionalProperties: false,
 };
@@ -90,7 +99,7 @@ export const EVENT_TYPES: EventType[] = [
   {
     name: 'security.changed',
     description: 'A lock, garage door or alarm system changed state (locked, unlocked, opened, armed, triggered).',
-    inputSchema: { type: 'object', properties: { accessory: accessoryArg }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { accessory: accessoryArg, includeAgentCaused: agentCausedArg }, additionalProperties: false },
     payloadSchema,
     delivery: ['poll', 'push'],
   },
@@ -118,7 +127,7 @@ export const EVENT_TYPES: EventType[] = [
       'Any characteristic change (lights, switches, thermostats, sensor readings). Numeric readings only fire after drifting a full step. Prefer the specific event types; use this with an accessory filter for everything else.',
     inputSchema: {
       type: 'object',
-      properties: { accessory: accessoryArg, room: roomArg, characteristic: { type: 'string' } },
+      properties: { accessory: accessoryArg, room: roomArg, characteristic: { type: 'string' }, includeAgentCaused: agentCausedArg },
       additionalProperties: false,
     },
     payloadSchema,
@@ -127,11 +136,11 @@ export const EVENT_TYPES: EventType[] = [
 ];
 
 const ALLOWED: Record<EventName, string[]> = {
-  'sensor.triggered': ['kinds', 'accessory', 'room'],
-  'sensor.cleared': ['kinds', 'accessory', 'room'],
-  'security.changed': ['accessory'],
+  'sensor.triggered': ['kinds', 'accessory', 'room', 'includeAgentCaused'],
+  'sensor.cleared': ['kinds', 'accessory', 'room', 'includeAgentCaused'],
+  'security.changed': ['accessory', 'includeAgentCaused'],
   'state.held': ['accessory', 'characteristic', 'equals', 'forSeconds'],
-  'accessory.changed': ['accessory', 'room', 'characteristic'],
+  'accessory.changed': ['accessory', 'room', 'characteristic', 'includeAgentCaused'],
 };
 
 function invalid(message: string): EventsError {
@@ -157,6 +166,10 @@ export function parseArgs(name: string, args: unknown): Subscription {
     if (v === undefined) continue;
     if (typeof v !== 'string' || v.trim() === '') throw invalid(`"${key}" must be a non-empty string.`);
     sub[key] = v.trim();
+  }
+  if (a.includeAgentCaused !== undefined) {
+    if (typeof a.includeAgentCaused !== 'boolean') throw invalid('"includeAgentCaused" must be true or false.');
+    if (a.includeAgentCaused) sub.includeAgentCaused = true;
   }
   if (a.kinds !== undefined) {
     const kinds = a.kinds;

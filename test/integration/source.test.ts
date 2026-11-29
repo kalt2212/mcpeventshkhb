@@ -72,4 +72,29 @@ describe('HomebridgeSource against a real Homebridge', () => {
     expect(err!.message).toMatch(/username or password/i);
     expect(err!.message).not.toContain('wrong-secret-pw');
   });
+
+  it('survives a Homebridge crash: reports it, reconnects, and catches up on what changed meanwhile', async () => {
+    const statuses: boolean[] = [];
+    source.on('status', (s) => statuses.push(s.connected));
+    await hb.control('Front Door', 1);
+    await until(() => find('Front Door').values.ContactSensorState === 1, 3000, 'the door to be open before the crash');
+    changes.length = 0;
+
+    hb.kill();
+    await until(() => !source.connected, 20_000, 'the source to notice Homebridge is gone');
+    await expect(source.set(find('Desk Lamp').id, 'On', true)).rejects.toThrow(/unreachable/);
+    expect(source.list().length).toBeGreaterThan(0);
+
+    // The fake accessories reset to closed on boot, so the door "closed while we were not looking".
+    await hb.restart();
+    await until(() => source.connected, 60_000, 'the source to reconnect');
+    await until(() => seen('Front Door', 'ContactSensorState', 0), 10_000, 'the missed change to be reported');
+    expect(statuses).toContain(false);
+    expect(statuses.at(-1)).toBe(true);
+
+    changes.length = 0;
+    await hb.control('Hall Motion', true);
+    await until(() => seen('Hall Motion', 'MotionDetected', 1), 5000, 'live changes after reconnecting');
+    expect(changes.filter((c) => c.accessory.name === 'Hall Motion' && Number(c.value) === 1)).toHaveLength(1);
+  });
 });

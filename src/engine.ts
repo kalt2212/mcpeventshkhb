@@ -1,4 +1,4 @@
-import { sanitizeText } from './sanitize.js';
+import { sanitizeText, sanitizeValue } from './sanitize.js';
 import type { EventData, EventName, HomeEvent, NewEvent, RawChange, SensorKind, Value } from './types.js';
 
 interface SensorRule {
@@ -40,7 +40,7 @@ export function isPriority(e: Pick<HomeEvent, 'name' | 'data'>): boolean {
 const NUMERIC_FORMATS = new Set(['float', 'int', 'uint8', 'uint16', 'uint32', 'uint64']);
 
 function normalise(v: Value): Value {
-  return typeof v === 'boolean' ? (v ? 1 : 0) : v;
+  return typeof v === 'boolean' ? (v ? 1 : 0) : sanitizeValue(v);
 }
 
 export interface EngineOptions {

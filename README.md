@@ -17,6 +17,10 @@ Homebridge ──▶ homebridge-events-mcp ──▶ agente
 
 Todo ocurre en tu red local. No hay nube, ni cuenta, ni URL pública.
 
+Está pensado para **varios agentes a la vez, de cualquier LLM**: comparten la
+misma casa, cada uno con su identidad y sus permisos, y se reparten los eventos
+sin pisarse ni despertarse en bucle.
+
 ## Estado
 
 Versión 0.1, experimental. Se apoya en dos piezas que todavía pueden cambiar:
@@ -25,7 +29,8 @@ Versión 0.1, experimental. Se apoya en dos piezas que todavía pueden cambiar:
 - **Channels de Claude Code**: en *research preview*.
 
 Está probado de extremo a extremo contra un Homebridge 2.5 real con accesorios
-simulados. **No** está probado todavía en una sesión interactiva real de Claude
+simulados, incluido el caso de tres agentes con roles distintos y el reinicio de
+Homebridge. **No** está probado todavía en una sesión interactiva real de Claude
 Code ni contra una instalación doméstica real; ver [Límites](#límites-conocidos).
 
 ## Tres formas de que el agente se entere
@@ -34,7 +39,11 @@ Code ni contra una instalación doméstica real; ver [Límites](#límites-conoci
 |---|---|---|
 | **Channel** | Claude Code | El agente crea vigilancias con `watch_event` y el evento le llega aunque esté inactivo |
 | **MCP Events** | Clientes que implementan SEP-3415 | `events/list`, `events/poll` y `events/stream` |
-| **`wait_for_event`** | Cualquier cliente MCP | Una herramienta que espera hasta que ocurre un evento |
+| **`wait_for_event`** | Cualquier cliente MCP, con cualquier LLM | Una herramienta que espera hasta que ocurre un evento |
+
+Nada del núcleo depende del modelo: cualquier cliente que hable MCP puede usar
+las herramientas. Lo único exclusivo de un cliente concreto es el canal, que hoy
+solo existe en Claude Code.
 
 ## Requisitos
 
@@ -101,6 +110,80 @@ herramientas (incluida `wait_for_event`) siguen funcionando.
 Luego basta con decirle al agente algo como: *"vigila la puerta de entrada y
 avísame si se abre después de las 23:00"*. Él crea la vigilancia.
 
+## Varios agentes compartiendo la casa
+
+Para más de un agente, arranca **un servidor compartido** y conecta a todos a
+él. Cada agente tiene su nombre, su token y su rol:
+
+| Rol | Puede |
+|---|---|
+| `read` | Ver accesorios y recibir eventos |
+| `control` | Además, cambiar accesorios no protegidos |
+| `security` | Además, cerraduras, garajes, alarmas y accesorios protegidos |
+
+`agents.json` (ejemplo en [`examples/agents.json`](examples/agents.json)):
+
+```json
+{
+  "agents": [
+    { "name": "salon", "tokenEnv": "HB_TOKEN_SALON", "role": "control" },
+    { "name": "guardia", "tokenEnv": "HB_TOKEN_GUARDIA", "role": "security" },
+    { "name": "informes", "tokenEnv": "HB_TOKEN_INFORMES", "role": "read" }
+  ]
+}
+```
+
+Los tokens no van en el fichero: `tokenEnv` es el **nombre** de la variable de
+entorno que guarda el de cada agente (mínimo 16 caracteres, uno distinto por
+agente).
+
+```bash
+export HB_TOKEN_SALON="$(openssl rand -base64 24)"
+export HB_TOKEN_GUARDIA="$(openssl rand -base64 24)"
+export HB_TOKEN_INFORMES="$(openssl rand -base64 24)"
+node dist/cli.js --http --port 8765 --config agents.json
+```
+
+Cómo se conecta cada agente:
+
+- **Cualquier cliente MCP con HTTP** (del LLM que sea): URL
+  `http://127.0.0.1:8765/mcp` y cabecera `Authorization: Bearer <su token>`.
+- **Claude Code**, con el **modo puente**, que le da además el canal:
+
+  ```json
+  {
+    "mcpServers": {
+      "homebridge-events": {
+        "command": "node",
+        "args": ["/ruta/a/mcpeventshkhb/dist/cli.js", "--connect", "http://127.0.0.1:8765/mcp"],
+        "env": { "HOMEBRIDGE_EVENTS_TOKEN": "<el token de este agente>" }
+      }
+    }
+  }
+  ```
+
+  El puente no habla con Homebridge: reenvía las herramientas al servidor
+  compartido con la identidad de ese token, y convierte cada vigilancia en un
+  `events/stream` estándar cuyos eventos salen por el canal.
+
+### Cómo se coordinan
+
+Los agentes no chatean entre sí: se coordinan a través de la casa.
+
+- **Reclamar eventos.** Antes de actuar sobre un evento, el agente llama a
+  `claim_event`. El primero se lo queda; a los demás se les dice quién lo lleva
+  y que no actúen.
+- **Autoría.** Cada cambio hecho por un agente con `set_accessory` queda
+  marcado con su nombre (`causedBy`).
+- **Sin bucles.** Por defecto, un cambio hecho por un agente **no despierta a
+  los demás**. La excepción son los eventos de seguridad (cerraduras, garaje,
+  alarma, humo, CO, fugas), que se entregan siempre: si un agente abre una
+  cerradura, los otros deben poder verlo. Quien quiera recibir también el resto
+  añade `"includeAgentCaused": true` a su suscripción.
+
+La autoría es una heurística: se atribuye al agente cualquier cambio de ese
+accesorio que coincida con lo que pidió en los 10 segundos siguientes.
+
 ### Clientes con MCP Events (modo HTTP)
 
 ```bash
@@ -108,10 +191,14 @@ export HOMEBRIDGE_EVENTS_TOKEN="$(openssl rand -base64 24)"
 node dist/cli.js --http --port 8765
 ```
 
-Sirve MCP en `http://127.0.0.1:8765/mcp` con `Authorization: Bearer <token>`.
-Sin token no arranca, y por defecto solo escucha en `127.0.0.1`. En este modo no
-hay canal ni vigilancias: el cliente se suscribe con `events/poll` o
-`events/stream`.
+Con un único token (sin `agents` en la configuración) hay un solo agente,
+llamado `default`. Sirve MCP en `http://127.0.0.1:8765/mcp` con
+`Authorization: Bearer <token>`. Sin token no arranca, y por defecto solo
+escucha en `127.0.0.1`. En este modo no hay canal ni vigilancias: el cliente se
+suscribe con `events/poll` o `events/stream`, o usa `wait_for_event`.
+
+Si lo abres a la red con `--host`, los tokens viajan por HTTP sin cifrar: hazlo
+solo en una red de confianza o pon TLS delante.
 
 El modo webhook de MCP Events (el que usa ChatGPT) **no** está soportado: exige
 una URL pública, que es justo lo que este proyecto evita.
@@ -152,11 +239,15 @@ Cada evento lleva un resumen en una frase y el identificador del accesorio:
 - Las lecturas numéricas (temperatura, humedad, brillo) solo generan evento
   cuando se alejan un **paso** del último valor avisado (1,0 por defecto,
   configurable por característica).
-- Cambios idénticos del mismo accesorio en menos de 2 segundos se funden.
+- Un mismo valor repetido por el mismo accesorio en menos de 2 segundos se
+  ignora.
 - El canal empuja como mucho **6 eventos por minuto**; el resto se agrupa en un
   resumen y se lee con `recent_events`.
-- **Humo, CO, fugas, cerraduras, garaje y alarma se saltan ese límite** y llegan
-  siempre al momento.
+- **Humo, CO, fugas, cerraduras, garaje y alarma se saltan ese límite**, hasta 3
+  avisos por minuto y accesorio: un sensor averiado que parpadea no puede
+  despertar al agente sin fin.
+- Un nombre de accesorio o de habitación mal escrito se rechaza al suscribirse,
+  con sugerencias, en vez de quedarse esperando para siempre.
 
 ## Herramientas
 
@@ -167,11 +258,16 @@ Cada evento lleva un resumen en una frase y el identificador del accesorio:
 | `set_accessory` | Cambia una característica (ver [Seguridad](#seguridad)) |
 | `list_event_types` | Describe los eventos y sus filtros |
 | `recent_events` | Eventos de la última hora |
-| `wait_for_event` | Espera (hasta 300 s) al siguiente evento que case |
+| `wait_for_event` | Espera (hasta 300 s) al siguiente evento que case. Devuelve `next`; pásalo como `after` en la siguiente llamada para no perder lo que ocurra entre medias |
+| `claim_event` | Reclama un evento antes de actuar, para que no lo atiendan dos agentes |
 | `watch_event` | Crea una vigilancia que despierta al agente; acepta `note`, `once` y `expiresInMinutes` |
 | `unwatch_event` / `list_watches` | Gestionan las vigilancias |
 
-Las tres últimas solo existen por stdio, que es donde hay canal.
+Las de vigilancias solo existen por stdio (directo o puente), que es donde hay
+canal.
+
+Si Homebridge deja de responder, las herramientas lo dicen: los listados llevan
+un aviso de que el estado puede estar obsoleto en vez de pasar por actuales.
 
 La `note` de una vigilancia es un recordatorio que escribe el propio agente
 ("si pasa esto, haz aquello"). Vuelve junto a cada evento, así que un agente
@@ -198,19 +294,23 @@ Opcional, con `--config`. Ejemplo completo en
 ```
 
 - `watches`: vigilancias fijas, activas desde que arranca la sesión.
+- `agents`: agentes del servidor compartido (ver más arriba).
 - `protected`: accesorios que quieres tratar como una cerradura.
 - `numericSteps`: paso mínimo por característica numérica.
 
 ## Seguridad
 
-- **Cerraduras, garajes y alarmas no se pueden controlar** salvo que arranques
-  con `--allow-security-control`. Por defecto el agente puede verlos y recibir
-  sus eventos, pero no accionarlos.
+- **Cerraduras, garajes y alarmas no se pueden controlar** salvo que el agente
+  tenga el rol `security` (o, con un solo agente, arranques con
+  `--allow-security-control`). Por defecto un agente puede verlos y recibir sus
+  eventos, pero no accionarlos.
 - Muchos plugins exponen un garaje o una cerradura como un interruptor normal,
   y por el tipo no se distinguen. Añade esos accesorios a `protected`.
-- Los nombres de accesorios y habitaciones son texto que viene de la casa. Se
-  recortan, se dejan en una sola línea y se entregan siempre como dato dentro de
-  un formato fijo; las instrucciones del servidor le dicen al agente que no los
+- Los nombres de accesorios y habitaciones, y los valores de texto (el nombre de
+  una entrada de la tele, el título de una canción), vienen de la casa y pueden
+  estar controlados por terceros. Se recortan, se dejan en una sola línea, se les
+  neutralizan los `<` y `>` y se entregan siempre como dato dentro de un formato
+  fijo; las instrucciones del servidor le dicen al agente que no los
   trate como órdenes.
 - Las credenciales solo se leen de variables de entorno y nunca se registran ni
   se devuelven en herramientas.
@@ -234,7 +334,15 @@ puede accionar antes de dejarlo sin supervisión.
 - Las habitaciones son las de la distribución de la interfaz de Homebridge, no
   las de la app Casa. Si no has organizado esa distribución, el filtro `room` no
   casará con nada.
-- Sin HomeKit nativo y sin modo webhook.
+- Sin HomeKit nativo y sin modo webhook. Los clientes que solo implementan MCP
+  Events por webhook (hoy, ChatGPT) entran por las herramientas, no por eventos
+  nativos.
+- Las reclamaciones y la autoría viven en memoria, como los eventos.
+- Un accesorio eliminado de Homebridge sigue apareciendo hasta 10 minutos (o
+  hasta la siguiente reconexión posterior), para no perder cambios durante un
+  reinicio de Homebridge.
+- Si un cliente HTTP cancela un `events/stream` sin cerrar la conexión, el
+  servidor lo mantiene hasta que la conexión se cierra.
 
 ## Desarrollo
 

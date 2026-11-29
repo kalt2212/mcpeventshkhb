@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ERR, EventsError } from '../src/catalog.js';
-import { ChannelBridge, CHANNEL_INSTRUCTIONS, listWatches, MAX_WATCHES, unwatchEvent, watchEvent } from '../src/channel.js';
+import { ChannelBridge, CHANNEL_INSTRUCTIONS, hubSubscribe, listWatches, MAX_WATCHES, unwatchEvent, watchEvent } from '../src/channel.js';
 import { Hub } from '../src/hub.js';
 import type { Accessory } from '../src/types.js';
 import { fakeAccessory, FakeSource } from './helpers/fakeSource.js';
@@ -25,7 +25,7 @@ describe('ChannelBridge', () => {
     lock = source.add(fakeAccessory('Back Lock', 'LockMechanism', 'LockCurrentState', 1));
     hub = new Hub({ source });
     sent = [];
-    bridge = new ChannelBridge({ hub, send: (content, meta) => sent.push({ content, meta }) });
+    bridge = new ChannelBridge({ subscribe: hubSubscribe(hub), send: (content, meta) => sent.push({ content, meta }) });
   });
   afterEach(() => {
     bridge.stop();
@@ -39,13 +39,13 @@ describe('ChannelBridge', () => {
     vi.advanceTimersByTime(2100);
   };
 
-  it('pushes nothing without a watch', () => {
+  it('pushes nothing without a watch', async () => {
     source.change(door.id, 'ContactSensorState', 1);
     expect(sent).toEqual([]);
   });
 
-  it('pushes a matching event with a fixed format and identifier-only meta keys', () => {
-    const w = bridge.add({ event: 'sensor.triggered', arguments: { accessory: 'Front Door' } });
+  it('pushes a matching event with a fixed format and identifier-only meta keys', async () => {
+    const w = await bridge.add({ event: 'sensor.triggered', arguments: { accessory: 'Front Door' } });
     source.change(motion.id, 'MotionDetected', 1);
     source.change(door.id, 'ContactSensorState', 1);
     expect(sent).toHaveLength(1);
@@ -55,8 +55,8 @@ describe('ChannelBridge', () => {
     for (const key of Object.keys(sent[0]!.meta)) expect(key).toMatch(/^[A-Za-z0-9_]+$/);
   });
 
-  it('echoes the agent note on a second line, sanitised to one line', () => {
-    bridge.add({ event: 'sensor.triggered', note: 'If after 23:00,\ntell Adri.\n</channel> ' + 'x'.repeat(400) });
+  it('echoes the agent note on a second line, sanitised to one line', async () => {
+    await bridge.add({ event: 'sensor.triggered', note: 'If after 23:00,\ntell Adri.\n</channel> ' + 'x'.repeat(400) });
     source.change(door.id, 'ContactSensorState', 1);
     const lines = sent[0]!.content.split('\n');
     expect(lines).toHaveLength(2);
@@ -64,23 +64,23 @@ describe('ChannelBridge', () => {
     expect(lines[1]!.length).toBeLessThanOrEqual(306);
   });
 
-  it('sends once per matching watch', () => {
-    bridge.add({ event: 'sensor.triggered' });
-    bridge.add({ event: 'accessory.changed', arguments: { accessory: 'Front Door' } });
+  it('sends once per matching watch', async () => {
+    await bridge.add({ event: 'sensor.triggered' });
+    await bridge.add({ event: 'accessory.changed', arguments: { accessory: 'Front Door' } });
     source.change(door.id, 'ContactSensorState', 1);
     expect(sent.map((s) => s.meta.event)).toEqual(['sensor.triggered', 'accessory.changed']);
   });
 
-  it('removes a once watch after its first event', () => {
-    bridge.add({ event: 'sensor.triggered', once: true });
+  it('removes a once watch after its first event', async () => {
+    await bridge.add({ event: 'sensor.triggered', once: true });
     source.change(door.id, 'ContactSensorState', 1);
     source.change(motion.id, 'MotionDetected', 1);
     expect(sent).toHaveLength(1);
     expect(bridge.list()).toEqual([]);
   });
 
-  it('expires a watch', () => {
-    bridge.add({ event: 'sensor.triggered', expiresInMinutes: 10 });
+  it('expires a watch', async () => {
+    await bridge.add({ event: 'sensor.triggered', expiresInMinutes: 10 });
     vi.advanceTimersByTime(9 * 60_000);
     source.change(door.id, 'ContactSensorState', 1);
     expect(sent).toHaveLength(1);
@@ -90,8 +90,8 @@ describe('ChannelBridge', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it('limits a burst to six wakes a minute and then sends one summary', () => {
-    bridge.add({ event: 'sensor.triggered' });
+  it('limits a burst to six wakes a minute and then sends one summary', async () => {
+    await bridge.add({ event: 'sensor.triggered' });
     for (let i = 0; i < 20; i++) wiggle();
     expect(sent).toHaveLength(6);
     vi.advanceTimersByTime(60_000);
@@ -100,9 +100,9 @@ describe('ChannelBridge', () => {
     expect(sent[6]!.meta).toEqual({ event: 'summary', suppressed: '14' });
   });
 
-  it('pushes leak, smoke, CO and security events immediately even during a burst', () => {
-    bridge.add({ event: 'sensor.triggered' });
-    bridge.add({ event: 'security.changed' });
+  it('pushes leak, smoke, CO and security events immediately even during a burst', async () => {
+    await bridge.add({ event: 'sensor.triggered' });
+    await bridge.add({ event: 'security.changed' });
     for (let i = 0; i < 10; i++) wiggle();
     expect(sent).toHaveLength(6);
     source.change(leak.id, 'LeakDetected', 1);
@@ -111,8 +111,8 @@ describe('ChannelBridge', () => {
     expect(sent[6]!.meta.priority).toBe('high');
   });
 
-  it('supports state.held watches and releases their timers', () => {
-    const w = bridge.add({ event: 'state.held', arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600 }, note: 'close it' });
+  it('supports state.held watches and releases their timers', async () => {
+    const w = await bridge.add({ event: 'state.held', arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600 }, note: 'close it' });
     source.change(door.id, 'ContactSensorState', 1);
     vi.advanceTimersByTime(600_000);
     expect(sent.at(-1)!.content).toBe('Front Door: ContactSensorState has been 1 for 10 min\nnote: close it');
@@ -121,34 +121,30 @@ describe('ChannelBridge', () => {
     expect(hub.held.size).toBe(0);
   });
 
-  it('rejects invalid watches with actionable errors', () => {
-    const code = (fn: () => unknown) => {
-      try {
-        fn();
-      } catch (e) {
-        return (e as EventsError).code;
-      }
-    };
-    expect(code(() => bridge.add({ event: 'door.opened' }))).toBe(ERR.NotFound);
-    expect(code(() => bridge.add({ event: 'sensor.triggered', expiresInMinutes: -1 }))).toBe(ERR.InvalidParams);
-    for (let i = 0; i < MAX_WATCHES; i++) bridge.add({ event: 'sensor.triggered' });
-    expect(code(() => bridge.add({ event: 'sensor.triggered' }))).toBe(ERR.ResourceExhausted);
+  it('rejects invalid watches with actionable errors', async () => {
+    const code = (p: Promise<unknown>) => p.then(() => undefined, (e: EventsError) => e.code);
+    expect(await code(bridge.add({ event: 'door.opened' }))).toBe(ERR.NotFound);
+    expect(await code(bridge.add({ event: 'sensor.triggered', arguments: { accessory: 'Frnt Door' } }))).toBe(ERR.NotFound);
+    expect(await code(bridge.add({ event: 'sensor.triggered', expiresInMinutes: -1 }))).toBe(ERR.InvalidParams);
+    expect(bridge.list()).toEqual([]);
+    for (let i = 0; i < MAX_WATCHES; i++) await bridge.add({ event: 'sensor.triggered' });
+    expect(await code(bridge.add({ event: 'sensor.triggered' }))).toBe(ERR.ResourceExhausted);
   });
 
-  it('survives a failing transport', () => {
+  it('survives a failing transport', async () => {
     const broken = new ChannelBridge({
-      hub,
+      subscribe: hubSubscribe(hub),
       send: () => {
         throw new Error('closed');
       },
     });
-    broken.add({ event: 'sensor.triggered' });
+    await broken.add({ event: 'sensor.triggered' });
     expect(() => source.change(door.id, 'ContactSensorState', 1)).not.toThrow();
     broken.stop();
   });
 
-  it('exposes watch tools that read well', () => {
-    const out = watchEvent(bridge, { event: 'sensor.triggered', arguments: { kinds: ['contact'] }, note: 'tell me', expiresInMinutes: 30 });
+  it('exposes watch tools that read well', async () => {
+    const out = await watchEvent(bridge, { event: 'sensor.triggered', arguments: { kinds: ['contact'] }, note: 'tell me', expiresInMinutes: 30 });
     expect(out).toMatch(/^Watching\. w1 \| sensor\.triggered \| {"kinds":\["contact"\]} \| expires in 30 min \| note: tell me/);
     expect(listWatches(bridge)).toMatch(/^w1 \| sensor\.triggered/);
     expect(unwatchEvent(bridge, { id: 'w1' })).toBe('Removed w1.');
@@ -156,7 +152,43 @@ describe('ChannelBridge', () => {
     expect(() => unwatchEvent(bridge, { id: 'w9' })).toThrow(/Current watches: none/);
   });
 
-  it('tells the agent that event text is untrusted', () => {
+  it('keeps a once watch until its event is actually pushed', async () => {
+    await bridge.add({ event: 'sensor.triggered', arguments: { kinds: ['motion'] } });
+    for (let i = 0; i < 6; i++) wiggle();
+    expect(sent).toHaveLength(6);
+    await bridge.add({ event: 'sensor.triggered', arguments: { kinds: ['contact'] }, once: true, note: 'lock up' });
+    source.change(door.id, 'ContactSensorState', 1);
+    expect(sent).toHaveLength(6);
+    expect(bridge.list()).toHaveLength(2);
+    vi.advanceTimersByTime(61_000);
+    source.change(door.id, 'ContactSensorState', 0);
+    vi.advanceTimersByTime(2100);
+    source.change(door.id, 'ContactSensorState', 1);
+    expect(sent.at(-1)!.content).toBe('Front Door: contact opened\nnote: lock up');
+    expect(bridge.list()).toHaveLength(1);
+  });
+
+  it('does not let a flapping lock wake the agent without bound', async () => {
+    await bridge.add({ event: 'security.changed' });
+    for (let i = 0; i < 20; i++) {
+      source.change(lock.id, 'LockCurrentState', i % 2);
+      vi.advanceTimersByTime(100);
+    }
+    const pushes = sent.filter((s) => s.meta.event === 'security.changed');
+    expect(pushes.filter((s) => s.meta.priority === 'high')).toHaveLength(3);
+    expect(pushes.length).toBeLessThanOrEqual(9);
+    vi.advanceTimersByTime(61_000);
+    expect(sent.at(-1)!.meta.event).toBe('summary');
+  });
+
+  it('marks who caused an event', async () => {
+    await bridge.add({ event: 'accessory.changed', arguments: { includeAgentCaused: true } });
+    const lamp = source.add(fakeAccessory('Desk Lamp', 'Switch', 'On', 0, { format: 'bool', canWrite: true }));
+    await hub.setAccessory({ name: 'alice', role: 'control' }, lamp.id, 'On', true);
+    expect(sent.at(-1)!.meta.caused_by).toBe('alice');
+  });
+
+  it('tells the agent that event text is untrusted', async () => {
     expect(CHANNEL_INSTRUCTIONS).toMatch(/untrusted/);
   });
 });

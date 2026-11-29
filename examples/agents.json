@@ -1,0 +1,8 @@
+{
+  "protected": ["Garage Relay"],
+  "agents": [
+    { "name": "salon", "tokenEnv": "HB_TOKEN_SALON", "role": "control" },
+    { "name": "guardia", "tokenEnv": "HB_TOKEN_GUARDIA", "role": "security" },
+    { "name": "informes", "tokenEnv": "HB_TOKEN_INFORMES", "role": "read" }
+  ]
+}

@@ -1,13 +1,12 @@
 #!/usr/bin/env node
-import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { Readable } from 'node:stream';
-import { createMcpHandler, hostHeaderValidationResponse, localhostAllowedHostnames, type McpServer } from '@modelcontextprotocol/server';
+import type { McpServer, Server } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { ChannelBridge, type WatchInput } from './channel.js';
+import { buildBridgeServer, RemoteHome } from './bridge.js';
+import { ChannelBridge, hubSubscribe, type Subscribe, type WatchInput } from './channel.js';
 import { ConfigError, loadConfig, USAGE, type Config } from './config.js';
 import { EventEngine } from './engine.js';
+import { startHttpServer } from './http.js';
 import { Hub } from './hub.js';
 import { buildServer } from './mcp/server.js';
 import { HomebridgeSource } from './source/homebridge.js';
@@ -20,6 +19,45 @@ function version(): string {
   } catch {
     return '0.0.0';
   }
+}
+
+/** Sends a channel message to whichever stdio connection is live. */
+function channelSender(servers: Set<McpServer | Server>) {
+  return (content: string, meta: Record<string, string>) => {
+    for (const s of servers) {
+      const low = 'server' in s ? s.server : s;
+      if ('isConnected' in s && !s.isConnected()) {
+        servers.delete(s);
+        continue;
+      }
+      low.notification({ method: 'notifications/claude/channel', params: { content, meta } }).catch(() => {});
+    }
+  };
+}
+
+/** Adds the watches from the config file, retrying the ones that cannot be validated yet. */
+function configWatches(channel: ChannelBridge, watches: WatchInput[], onRetry: (retry: () => void) => void): void {
+  let pending = [...watches];
+  let running = false;
+  const attempt = async () => {
+    if (running) return;
+    running = true;
+    const failed: WatchInput[] = [];
+    for (const w of pending) {
+      try {
+        await channel.add(w, 'config');
+      } catch (e) {
+        log(`watch not active yet (${w.event}): ${e instanceof Error ? e.message : String(e)}`);
+        failed.push(w);
+      }
+    }
+    pending = failed;
+    running = false;
+  };
+  void attempt();
+  onRetry(() => {
+    if (pending.length) void attempt();
+  });
 }
 
 async function main(): Promise<void> {
@@ -38,12 +76,16 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (config.bridge) {
+    await runBridge(config);
+    return;
+  }
+
   const source = new HomebridgeSource({ url: config.url, username: config.username, password: config.password, log });
   const hub = new Hub({
     source,
     engine: new EventEngine({ numericSteps: config.numericSteps }),
     protectedAccessories: config.protectedAccessories,
-    allowSecurityControl: config.allowSecurityControl,
     logger: log,
   });
 
@@ -57,100 +99,68 @@ async function main(): Promise<void> {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  if (config.http) serveHttp(hub, config.http);
-  else serveOverStdio(hub, source, config.watches, shutdown);
-}
+  if (config.http) {
+    const { host, agents } = config.http;
+    const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log });
+    log(`serving MCP over HTTP at http://${host}:${port}/mcp to ${agents.size} agent(s): ${[...agents.values()].map((a) => `${a.name} (${a.role})`).join(', ')}`);
+    if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
+      log(`WARNING: listening on ${host} over plain HTTP. Tokens travel unencrypted; only do this on a network you trust, or put TLS in front.`);
+    }
+    return;
+  }
 
-function serveOverStdio(hub: Hub, source: HomebridgeSource, watches: WatchInput[], shutdown: () => void): void {
-  const servers = new Set<McpServer>();
-  const channel = new ChannelBridge({
-    hub,
-    send: (content, meta) => {
-      for (const mcp of servers) {
-        if (!mcp.isConnected()) {
-          servers.delete(mcp);
-          continue;
-        }
-        mcp.server.notification({ method: 'notifications/claude/channel', params: { content, meta } }).catch(() => {});
-      }
-    },
-  });
-
-  // Watches from the config file need the accessories to exist, so retry them once Homebridge answers.
-  let pending = [...watches];
-  const addPending = () => {
-    pending = pending.filter((w) => {
-      try {
-        channel.add(w, 'config');
-        return false;
-      } catch (e) {
-        log(`watch not active yet (${w.event}): ${e instanceof Error ? e.message : String(e)}`);
-        return true;
-      }
-    });
-  };
-  addPending();
-  source.on('status', (s) => {
-    if (s.connected && pending.length) addPending();
-  });
-
+  const servers = new Set<McpServer | Server>();
+  const channel = new ChannelBridge({ subscribe: hubSubscribe(hub), send: channelSender(servers) });
+  configWatches(channel, config.watches, (retry) => source.on('status', (s) => s.connected && retry()));
   serveStdio(
     () => {
-      const mcp = buildServer(hub, { version: version(), channel });
+      const mcp = buildServer(hub, { version: version(), agent: config.agent, channel });
       servers.add(mcp);
       return mcp;
     },
     { onerror: (e) => log(e.message) },
   );
   process.stdin.on('close', shutdown);
-  log('serving MCP over stdio');
+  log(`serving MCP over stdio as agent "${config.agent.name}" (${config.agent.role})`);
 }
 
-function serveHttp(hub: Hub, http: NonNullable<Config['http']>): void {
-  const handler = createMcpHandler(() => buildServer(hub, { version: version() }));
-  const expected = Buffer.from(`Bearer ${http.token}`);
-  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(http.host);
+/** Bridge mode: a stdio server for one agent that is itself a client of the shared server. */
+async function runBridge(config: Config): Promise<void> {
+  const { url, token } = config.bridge!;
+  const remote = new RemoteHome({ url, token, version: version(), log });
+  try {
+    await remote.connect();
+  } catch (e) {
+    log(`${e instanceof Error ? e.message : String(e)} Will keep trying when tools are used.`);
+  }
 
-  const server = createServer((req, res) => {
-    respond(req, res).catch((e) => {
-      log(`request failed: ${e instanceof Error ? e.message : String(e)}`);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
-    });
+  const servers = new Set<McpServer | Server>();
+  const subscribe: Subscribe = remote.subscribe;
+  const channel = new ChannelBridge({ subscribe, send: channelSender(servers) });
+  const retryTimer = setInterval(() => retryWatches?.(), 15_000);
+  retryTimer.unref();
+  let retryWatches: (() => void) | undefined;
+  configWatches(channel, config.watches, (retry) => {
+    retryWatches = retry;
   });
 
-  const respond = async (req: IncomingMessage, res: ServerResponse) => {
-    const given = Buffer.from(req.headers.authorization ?? '');
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' });
-      res.end(JSON.stringify({ error: 'Missing or wrong bearer token.' }));
-      return;
-    }
-    const abort = new AbortController();
-    res.on('close', () => abort.abort());
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const headers = new Headers();
-    for (const [k, v] of Object.entries(req.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
-    const body = chunks.length ? Buffer.concat(chunks) : undefined;
-    const request = new Request(`http://${req.headers.host ?? `${http.host}:${http.port}`}${req.url ?? '/'}`, {
-      method: req.method ?? 'GET',
-      headers,
-      ...(body && req.method !== 'GET' && req.method !== 'HEAD' ? { body } : {}),
-      signal: abort.signal,
-    });
-    // Guards against DNS rebinding when listening on loopback.
-    const rejected = loopback ? hostHeaderValidationResponse(request, localhostAllowedHostnames()) : undefined;
-    const response = rejected ?? (await handler.fetch(request));
-    res.writeHead(response.status, Object.fromEntries(response.headers));
-    if (!response.body) {
-      res.end();
-      return;
-    }
-    Readable.fromWeb(response.body as import('node:stream/web').ReadableStream).pipe(res);
+  const shutdown = () => {
+    channel.stop();
+    process.exit(0);
   };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 
-  server.listen(http.port, http.host, () => log(`serving MCP over HTTP at http://${http.host}:${http.port}/mcp`));
+  serveStdio(
+    () => {
+      const server = buildBridgeServer(remote, channel, version());
+      servers.add(server);
+      return server;
+    },
+    { onerror: (e) => log(e.message) },
+  );
+  process.stdin.on('close', shutdown);
+  log(`bridging stdio to the shared server at ${url}`);
 }
 
 main().catch((e) => {

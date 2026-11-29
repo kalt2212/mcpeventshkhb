@@ -1,6 +1,6 @@
 import { ProtocolError, type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { ERR, EVENT_TYPES, EventsError, parseArgs, type Subscription } from '../catalog.js';
+import { ERR, EVENT_TYPES, EventsError, type Subscription } from '../catalog.js';
 import type { Hub } from '../hub.js';
 import { matches } from '../match.js';
 import type { HomeEvent } from '../types.js';
@@ -46,7 +46,7 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
 
   const subscribe = (params: { name: string; arguments?: Record<string, unknown> | null }): Subscription => {
     try {
-      return parseArgs(params.name, params.arguments ?? undefined);
+      return hub.subscription(params.name, params.arguments ?? undefined);
     } catch (e) {
       throw toProtocolError(e);
     }

@@ -24,6 +24,10 @@ export interface TestHomebridge {
   password: string;
   /** Changes a fake accessory as if the physical device had changed. */
   control(name: string, value: unknown): Promise<void>;
+  /** Kills Homebridge and its UI, as a crash or a host reboot would. */
+  kill(): void;
+  /** Starts it again on the same ports with the same storage. */
+  restart(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -47,37 +51,39 @@ export async function startHomebridge(): Promise<TestHomebridge> {
   );
 
   const bin = path.join(root, 'node_modules/.bin/hb-service');
-  const child: ChildProcess = spawn(bin, ['run', '-I', '--allow-root', '-U', storage, '-P', path.join(root, 'test/fixtures')], {
-    stdio: 'ignore',
-    detached: true,
-    env: { ...process.env, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' },
-  });
+  const launch = (): ChildProcess =>
+    spawn(bin, ['run', '-I', '--allow-root', '-U', storage, '-P', path.join(root, 'test/fixtures')], {
+      stdio: 'ignore',
+      detached: true,
+      env: { ...process.env, NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' },
+    });
+  let child = launch();
 
   const url = `http://127.0.0.1:${uiPort}`;
-  const stop = async () => {
+  const kill = () => {
     try {
       if (child.pid) process.kill(-child.pid, 'SIGKILL');
     } catch {
       // already gone
     }
+  };
+  const stop = async () => {
+    kill();
     await rm(storage, { recursive: true, force: true });
   };
-
-  try {
+  let token = '';
+  const ready = async () => {
     await until(async () => (await fetch(`${url}/api/auth/settings`)).ok, 60_000, 'Homebridge UI to answer');
-    const created = await fetch(`${url}/api/setup-wizard/create-first-user`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'Test', username, password, admin: true }),
-    });
-    if (!created.ok) throw new Error(`could not create the UI user: ${created.status}`);
     const login = await fetch(`${url}/api/auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ username, password }),
     });
-    const { access_token: token } = (await login.json()) as { access_token: string };
-    await until(
+    if (login.ok) token = ((await login.json()) as { access_token: string }).access_token;
+    return login.ok;
+  };
+  const accessoriesUp = () =>
+    until(
       async () => {
         const res = await fetch(`${url}/api/accessories`, { headers: { authorization: `Bearer ${token}` } });
         if (!res.ok) return false;
@@ -87,6 +93,17 @@ export async function startHomebridge(): Promise<TestHomebridge> {
       60_000,
       'the fake accessories to appear',
     );
+
+  try {
+    await until(async () => (await fetch(`${url}/api/auth/settings`)).ok, 60_000, 'Homebridge UI to answer');
+    const created = await fetch(`${url}/api/setup-wizard/create-first-user`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Test', username, password, admin: true }),
+    });
+    if (!created.ok) throw new Error(`could not create the UI user: ${created.status}`);
+    if (!(await ready())) throw new Error('could not log in to the Homebridge UI');
+    await accessoriesUp();
   } catch (e) {
     await stop();
     throw e;
@@ -97,6 +114,14 @@ export async function startHomebridge(): Promise<TestHomebridge> {
     username,
     password,
     stop,
+    kill,
+    async restart() {
+      kill();
+      await new Promise((r) => setTimeout(r, 500));
+      child = launch();
+      await until(ready, 60_000, 'Homebridge to come back');
+      await accessoriesUp();
+    },
     async control(name, value) {
       const res = await fetch(`http://127.0.0.1:${controlPort}/?name=${encodeURIComponent(name)}&value=${encodeURIComponent(JSON.stringify(value))}`);
       if (!res.ok) throw new Error(`testkit refused ${name}: ${res.status}`);

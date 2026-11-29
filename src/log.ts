@@ -104,6 +104,22 @@ export class EventLog {
     return out.reverse();
   }
 
+  /** A retained event by id, if it has not been evicted. */
+  get(eventId: string): HomeEvent | undefined {
+    this.evict();
+    return this.entries.find((x) => x.event.eventId === eventId)?.event;
+  }
+
+  /** Cursor positioned just after the given event; undefined when the id is not from this process. */
+  cursorAfter(eventId: string): string | undefined {
+    const m = /^(.+)-(\d+)$/.exec(eventId);
+    return m && m[1] === this.bootId ? this.cursorFor(Number(m[2])) : undefined;
+  }
+
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
+
   onAppend(cb: (e: HomeEvent) => void): () => void {
     this.listeners.add(cb);
     return () => {

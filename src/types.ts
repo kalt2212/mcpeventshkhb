@@ -49,6 +49,8 @@ export interface EventData {
   value: Value;
   kind?: SensorKind;
   heldSeconds?: number;
+  /** Name of the agent whose set_accessory call caused this change, when known. */
+  causedBy?: string;
 }
 
 export interface HomeEvent {

@@ -1,4 +1,5 @@
 import { ERR, EventsError, type Subscription } from './catalog.js';
+import { isPriority } from './engine.js';
 import type { Accessory, HomeEvent } from './types.js';
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -12,6 +13,8 @@ export function refMatches(ref: string, id: string, name: string): boolean {
 export function matches(e: HomeEvent, s: Subscription): boolean {
   if (e.name !== s.name) return false;
   const d = e.data;
+  // Anti-loop: changes an agent made do not wake other subscribers, unless they are safety-relevant.
+  if (d.causedBy !== undefined && !s.includeAgentCaused && !isPriority(e)) return false;
   if (s.accessory !== undefined && !refMatches(s.accessory, d.accessoryId, d.accessoryName)) return false;
   if (s.room !== undefined && (d.room === undefined || !same(s.room, d.room))) return false;
   if (s.characteristic !== undefined && !same(s.characteristic, d.characteristic)) return false;

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { AGENT_NAME, ROLES, type Agent, type Role } from './agents.js';
 import { parseArgs as parseEventArgs } from './catalog.js';
 import type { WatchInput } from './channel.js';
 
@@ -6,8 +7,12 @@ export interface Config {
   url: string;
   username: string;
   password: string;
-  http?: { host: string; port: number; token: string };
-  allowSecurityControl: boolean;
+  /** Shared server: bearer token → agent. */
+  http?: { host: string; port: number; agents: Map<string, Agent> };
+  /** Bridge mode: this process is a client of a shared server instead of talking to Homebridge. */
+  bridge?: { url: string; token: string };
+  /** Who a direct stdio connection is. */
+  agent: Agent;
   protectedAccessories: string[];
   numericSteps: Record<string, number>;
   watches: WatchInput[];
@@ -15,17 +20,26 @@ export interface Config {
 
 export const USAGE = `homebridge-events-mcp — wakes AI agents when something happens at home (via Homebridge)
 
-Required environment:
-  HOMEBRIDGE_URL        e.g. http://192.168.1.10:8581 (the Homebridge web UI)
-  HOMEBRIDGE_USERNAME   a Homebridge UI user
-  HOMEBRIDGE_PASSWORD   its password
+Three ways to run it:
+  (default)          one agent over stdio, talking to Homebridge directly
+  --http             a shared server for several agents, each with its own token
+  --connect <url>    a stdio bridge (e.g. for Claude Code) into a shared server
+
+Environment:
+  HOMEBRIDGE_URL            e.g. http://192.168.1.10:8581 (the Homebridge web UI)
+  HOMEBRIDGE_USERNAME       a Homebridge UI user
+  HOMEBRIDGE_PASSWORD       its password
+  HOMEBRIDGE_EVENTS_TOKEN   bearer token: the single agent's with --http, or yours with --connect
 
 Options:
-  --config <file>            JSON file with "watches", "protected" and "numericSteps"
-  --allow-security-control   let agents operate locks, garage doors and alarms
-  --http                     serve MCP over HTTP instead of stdio (needs HOMEBRIDGE_EVENTS_TOKEN)
+  --config <file>            JSON file with "watches", "protected", "numericSteps" and "agents"
+  --agent <name>             name of the agent on a direct stdio connection (default "local")
+  --allow-security-control   let the agent operate locks, garage doors and alarms
+                             (with "agents" in the config file, use the "security" role instead)
+  --http                     serve MCP over HTTP to several agents
   --host <addr>              HTTP bind address (default 127.0.0.1)
   --port <n>                 HTTP port (default 8765)
+  --connect <url>            bridge into a shared server, e.g. http://127.0.0.1:8765/mcp
   --help
 `;
 
@@ -46,6 +60,8 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
   let host = '127.0.0.1';
   let port = 8765;
   let allowSecurityControl = false;
+  let agentName = 'local';
+  let connect: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
@@ -57,7 +73,26 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
       port = Number(value());
       if (!Number.isInteger(port) || port < 1 || port > 65535) fail('--port must be a number between 1 and 65535.');
     } else if (flag === '--allow-security-control') allowSecurityControl = true;
+    else if (flag === '--agent') {
+      agentName = value();
+      if (!AGENT_NAME.test(agentName)) fail('--agent must be 1-32 letters, digits, "-" or "_".');
+    } else if (flag === '--connect') {
+      connect = value();
+      if (!/^https?:\/\//.test(connect)) fail('--connect must be an http:// or https:// URL, e.g. http://127.0.0.1:8765/mcp.');
+    }
     else fail(`Unknown option ${flag}.\n\n${USAGE}`);
+  }
+
+  const role: Role = allowSecurityControl ? 'security' : 'control';
+  const token = env.HOMEBRIDGE_EVENTS_TOKEN?.trim();
+  const tokenHelp = 'a secret of at least 16 characters (for example: openssl rand -base64 24)';
+
+  if (connect) {
+    if (http) fail('--connect and --http cannot be combined: a bridge is a client of a shared server.');
+    if (!token) fail(`--connect needs HOMEBRIDGE_EVENTS_TOKEN: the token the shared server gave this agent.`);
+    const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, protectedAccessories: [], numericSteps: {}, watches: [] };
+    if (configPath) readConfigFile(configPath, readFile, config, env, false);
+    return config;
   }
 
   const need = (name: string): string => env[name]?.trim() || fail(`${name} is not set.\n\n${USAGE}`);
@@ -66,17 +101,22 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
   const username = need('HOMEBRIDGE_USERNAME');
   const password = env.HOMEBRIDGE_PASSWORD || fail(`HOMEBRIDGE_PASSWORD is not set.\n\n${USAGE}`);
 
-  const config: Config = { url, username, password, allowSecurityControl, protectedAccessories: [], numericSteps: {}, watches: [] };
+  const config: Config = { url, username, password, agent: { name: agentName, role }, protectedAccessories: [], numericSteps: {}, watches: [] };
+  if (http) config.http = { host, port, agents: new Map() };
+  if (configPath) readConfigFile(configPath, readFile, config, env, http);
 
-  if (http) {
-    const token = env.HOMEBRIDGE_EVENTS_TOKEN?.trim();
+  if (config.http && config.http.agents.size === 0) {
     if (!token || token.length < 16) {
-      fail('--http needs HOMEBRIDGE_EVENTS_TOKEN set to a secret of at least 16 characters (for example: openssl rand -base64 24).');
+      fail(`--http needs HOMEBRIDGE_EVENTS_TOKEN set to ${tokenHelp}, or an "agents" list in the config file.`);
     }
-    config.http = { host, port, token };
+    config.http.agents.set(token, { name: 'default', role });
   }
+  return config;
+}
 
-  if (configPath) {
+function readConfigFile(configPath: string, readFile: (path: string) => string, config: Config, env: NodeJS.ProcessEnv, http: boolean): void {
+  {
+
     let parsed: unknown;
     try {
       parsed = JSON.parse(readFile(configPath));
@@ -84,9 +124,9 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
       fail(`Could not read config file ${configPath}: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (!isRecord(parsed)) fail(`Config file ${configPath} must contain a JSON object.`);
-    const { protected: prot, numericSteps, watches, ...rest } = parsed;
+    const { protected: prot, numericSteps, watches, agents, ...rest } = parsed;
     const unknown = Object.keys(rest);
-    if (unknown.length) fail(`Config file ${configPath}: unknown key "${unknown[0]}". Valid keys: watches, protected, numericSteps.`);
+    if (unknown.length) fail(`Config file ${configPath}: unknown key "${unknown[0]}". Valid keys: watches, protected, numericSteps, agents.`);
     if (prot !== undefined) {
       if (!Array.isArray(prot) || prot.some((p) => typeof p !== 'string')) fail(`Config file ${configPath}: "protected" must be a list of accessory names or ids.`);
       config.protectedAccessories = prot as string[];
@@ -110,6 +150,26 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
         config.watches.push({ event: w.event, arguments: w.arguments, ...(typeof w.note === 'string' ? { note: w.note } : {}) });
       });
     }
+    if (agents !== undefined) {
+      if (!Array.isArray(agents) || agents.length === 0) fail(`Config file ${configPath}: "agents" must be a non-empty list.`);
+      if (!http || !config.http) fail(`Config file ${configPath}: "agents" only applies to the shared server; start it with --http.`);
+      const names = new Set<string>();
+      agents.forEach((a, i) => {
+        const where = `Config file ${configPath}: agents[${i}]`;
+        if (!isRecord(a)) fail(`${where} must be an object with "name", "tokenEnv" and "role".`);
+        const { name, tokenEnv, role } = a;
+        if (typeof name !== 'string' || !AGENT_NAME.test(name)) fail(`${where}.name must be 1-32 letters, digits, "-" or "_".`);
+        if (names.has(name)) fail(`${where}: the name "${name}" is used twice.`);
+        if (!ROLES.includes(role as Role)) fail(`${where}.role must be one of: ${ROLES.join(', ')}.`);
+        if (typeof tokenEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnv)) {
+          fail(`${where}.tokenEnv must be the NAME of an environment variable holding this agent's token (tokens never go in the file).`);
+        }
+        const secret = env[tokenEnv]?.trim();
+        if (!secret || secret.length < 16) fail(`${where}: environment variable ${tokenEnv} must hold a secret of at least 16 characters.`);
+        if (config.http!.agents.has(secret)) fail(`${where}: ${tokenEnv} holds the same token as another agent; every agent needs its own.`);
+        names.add(name);
+        config.http!.agents.set(secret, { name, role: role as Role });
+      });
+    }
   }
-  return config;
 }
