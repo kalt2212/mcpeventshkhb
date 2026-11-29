@@ -1,0 +1,45 @@
+{
+  "name": "homebridge-events-mcp",
+  "version": "0.1.0",
+  "description": "MCP server that turns Homebridge state changes into events that wake AI agents (MCP Events + Claude Code channels).",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "homebridge-events-mcp": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:integration": "npm run build && vitest run --config vitest.integration.config.ts"
+  },
+  "keywords": [
+    "mcp",
+    "homebridge",
+    "homekit",
+    "events",
+    "agents"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "socket.io-client": "^4.8.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@types/node": "^26.6.11",
+    "homebridge": "^2.5.0",
+    "homebridge-config-ui-x": "^5.30.1",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
