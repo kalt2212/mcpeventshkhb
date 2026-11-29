@@ -37,8 +37,8 @@ describe('the package as someone else installs it', () => {
     for (const [name, file] of imported) expect(pkg.devDependencies[name], `${name} (imported by ${file}) is only a development dependency`).toBeUndefined();
   });
 
-  it('can be installed straight from the repository and says where that is', () => {
-    // npm builds a package installed from git with its "prepare" script.
+  it('builds itself when installed from a checkout, and says where it lives', () => {
+    // `npm ci` in a clone, and `npm pack`, both run "prepare".
     expect(pkg.scripts.prepare).toBe('npm run build');
     expect(pkg.repository?.url).toMatch(/github\.com\/kalt2212\/mcpeventshkhb/);
     expect(pkg.bin['homebridge-events-mcp']).toBe('dist/cli.js');

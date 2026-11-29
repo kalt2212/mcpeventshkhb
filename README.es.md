@@ -90,12 +90,17 @@ Necesitas Node.js 22 o superior en la máquina donde lo vayas a ejecutar
 (normalmente la misma de Homebridge).
 
 ```bash
-# Hasta que esté en npm, desde el repositorio (compila al instalar):
-npm install -g github:kalt2212/mcpeventshkhb
+# Hasta que esté en npm, desde una copia del repositorio:
+git clone https://github.com/kalt2212/mcpeventshkhb.git && cd mcpeventshkhb
+npm ci                  # instala y compila
+npm install -g .        # deja homebridge-events-mcp en tu PATH
 
-# Cuando haya una versión publicada en GitHub, desde su tarball (más rápido):
+# Cuando haya una versión publicada en GitHub, basta con su tarball:
 npm install -g https://github.com/kalt2212/mcpeventshkhb/releases/download/v0.1.0/homebridge-events-mcp-0.1.0.tgz
 ```
+
+No uses `npm install -g github:…`: npm no sabe compilar un paquete instalado
+así de forma global, y falla.
 
 ### Puesta en marcha en tres comandos
 
@@ -604,7 +609,7 @@ cuatro caracteres por token:
 |---|---|
 | Tener el servidor conectado (lista de herramientas e instrucciones), con canal | ~1.370 |
 | Lo mismo sin canal | ~1.000 |
-| Un aviso que despierta al agente | ~35 |
+| Un aviso que despierta al agente | ~45 |
 | Un evento devuelto por `wait_for_event` | ~80 |
 | `list_event_types` | ~200 |
 | `list_accessories`, por accesorio | ~12 (máximo 60 por respuesta) |
@@ -790,9 +795,10 @@ puede accionar antes de dejarlo sin supervisión.
   que se producen eventos y no se pone al día en 15 segundos, es desconectado
   para no acumularle eventos en memoria; un stream de eventos se reanuda desde
   su cursor.
-- La instalación desde el repositorio compila al instalar y descarga también
-  las dependencias de desarrollo; es lenta en una Raspberry Pi. El tarball de
-  una versión publicada no tiene ese coste.
+- Todavía no hay versión publicada ni paquete en npm: hoy se instala desde una
+  copia del repositorio, que descarga también las dependencias de desarrollo
+  (lento en una Raspberry Pi). El tarball de una versión publicada no tiene ese
+  coste.
 - La imagen Docker está verificada construyéndola y ejecutándola, pero no hay
   imagen publicada en un registro: se construye desde el repositorio.
 - Cada agente puede mantener como mucho 50 vigilancias de "estado mantenido"
