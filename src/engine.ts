@@ -29,6 +29,13 @@ const SECURITY_PHRASES: Record<string, Record<number, string>> = {
 
 export const SECURITY_CHARACTERISTICS: ReadonlySet<string> = new Set(Object.keys(SECURITY_PHRASES));
 
+/** What a value of a sensor or security characteristic means in words, if it is one we know. */
+export function describeState(characteristic: string, value: unknown): string | undefined {
+  const sensor = SENSOR_RULES[characteristic];
+  if (sensor) return sensor.active(value as never) ? sensor.on : sensor.off;
+  return typeof value === 'number' ? SECURITY_PHRASES[characteristic]?.[value] : undefined;
+}
+
 const PRIORITY_KINDS: ReadonlySet<SensorKind> = new Set(['leak', 'smoke', 'co']);
 
 /** Events that must reach the agent immediately, whatever the wake limit says. */

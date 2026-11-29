@@ -20,3 +20,14 @@ jobs:
       - run: npm run build
       # Starts a real Homebridge with fake accessories and drives the server end to end.
       - run: npm run test:integration
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t homebridge-events-mcp .
+      # The image must start with production dependencies only, as a non-root user.
+      - run: docker run --rm homebridge-events-mcp --help
+      - run: |
+          docker run --rm -v hbe:/data homebridge-events-mcp init --for openclaw --dir /data
+          docker run --rm -v hbe:/data --entrypoint sh homebridge-events-mcp -c 'test "$(id -u)" != 0 && test -s /data/agents.json'

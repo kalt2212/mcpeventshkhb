@@ -73,6 +73,14 @@ describe('init', () => {
     expect(text).toMatch(/npm install -g/);
   });
 
+  it('inside a container, leaves systemd out and says how to run the next commands', () => {
+    const { text, files } = init(['--dir', dir, '--for', 'openclaw'], { env: {}, homedir: '/home/node', cliPath: '/app/dist/cli.js', nodePath: '/usr/local/bin/node', user: 'node', container: true });
+    expect(files.map((f) => path.basename(f)).sort()).toEqual(['agents.json', 'server.env']);
+    expect(text).not.toMatch(/systemctl|\.service/);
+    expect(text).toMatch(/This is a container: run the commands below with the same image and the same \/data volume/);
+    expect(text).toMatch(/start the container/i);
+  });
+
   it('sets up Hermes with a signing secret in the form Hermes expects', () => {
     const { text } = run(['--for', 'hermes', '--agent', 'casa'], { HOMEBRIDGE_PASSWORD: 'pw with spaces #1' });
     const env = envOf();

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { McpServer, Server } from '@modelcontextprotocol/server';
@@ -111,7 +111,7 @@ async function main(): Promise<void> {
       return;
     }
     try {
-      const { text } = init(argv.slice(1), { env: process.env, homedir: homedir(), cliPath: fileURLToPath(import.meta.url), nodePath: process.execPath, user: userInfo().username });
+      const { text } = init(argv.slice(1), { env: process.env, homedir: homedir(), cliPath: fileURLToPath(import.meta.url), nodePath: process.execPath, user: userInfo().username, container: existsSync('/.dockerenv') });
       process.stdout.write(text);
     } catch (e) {
       if (!(e instanceof ConfigError)) throw e;

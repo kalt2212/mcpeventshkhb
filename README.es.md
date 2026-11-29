@@ -1,5 +1,7 @@
 # homebridge-events-mcp
 
+> English: [README.md](README.md). Esta es la guía completa en español.
+
 Un servidor MCP local que hace que **tu casa despierte a tu agente**.
 
 Controlar HomeKit desde un agente ya está resuelto. Lo que no lo estaba es lo
@@ -12,8 +14,28 @@ al agente.
 ```
 Homebridge ──▶ homebridge-events-mcp ──▶ agente
                  "Front Door: contact opened
-                  note: si es después de las 23:00, avisa a Adri"
+                  note: avisa a Adri"
 ```
+
+## Para qué sirve de verdad
+
+El caso para el que está hecho: tienes Homebridge en una Raspberry Pi, un NAS o
+un contenedor, y un agente siempre encendido (OpenClaw, Hermes) con el que
+hablas por WhatsApp o Telegram. Le dices una vez lo que te importa:
+
+- *"Despiértate y avísame si la puerta del garaje lleva 10 minutos abierta."*
+- *"Entre las 23:00 y las 07:00, dime si se abre la puerta de casa."*
+- *"Si hay una fuga, humo o CO, avísame al momento."* (esto viene ya puesto)
+
+A partir de ahí el agente duerme, sin gastar nada, hasta que ocurre justo eso.
+Entonces se despierta con la frase de lo que ha pasado y la nota que él mismo
+escribió, te lo cuenta por tu canal y, si quieres, actúa (enciende una luz,
+pregunta antes de cerrar algo). Eso no lo hace una automatización de HomeKit,
+que no razona ni conversa, y tampoco un agente que consulta la casa cada cinco
+minutos: son 288 llamadas al modelo al día para enterarse tarde.
+
+No necesita un Mac encendido ni Home Assistant, y funciona con cualquier
+dispositivo que tenga plugin de Homebridge, esté o no certificado para HomeKit.
 
 Por defecto todo ocurre en tu red local: no hay nube, ni cuenta, ni URL
 pública. Abrirlo a agentes en la nube es una opción aparte que activas tú.
@@ -31,7 +53,10 @@ Versión 0.1, experimental. Se apoya en dos piezas que todavía pueden cambiar:
 
 Está probado de extremo a extremo contra un Homebridge 2.5 real con accesorios
 simulados, incluido el caso de tres agentes con roles distintos, el reinicio de
-Homebridge y una sesión interactiva real de Claude Code que se despierta sola.
+Homebridge, una sesión interactiva real de Claude Code que se despierta sola,
+el paquete instalado sin dependencias de desarrollo, la imagen Docker, y el
+recorrido completo de un usuario nuevo: `init`, `doctor`, vigilancia, reinicio
+del servidor y vigilancia que sigue despertando al agente.
 **No** está probado contra una instalación doméstica real ni contra ChatGPT y
 Grok; ver [Límites](#límites-conocidos).
 
@@ -61,16 +86,86 @@ de Apple no acepta un segundo controlador.
 
 ## Instalación
 
-El paquete aún no está publicado en npm, así que se instala desde el repo:
+Necesitas Node.js 22 o superior en la máquina donde lo vayas a ejecutar
+(normalmente la misma de Homebridge).
 
 ```bash
-git clone https://github.com/kalt2212/mcpeventshkhb.git
-cd mcpeventshkhb
-npm ci
-npm run build
+# Hasta que esté en npm, desde el repositorio (compila al instalar):
+npm install -g github:kalt2212/mcpeventshkhb
+
+# Cuando haya una versión publicada en GitHub, desde su tarball (más rápido):
+npm install -g https://github.com/kalt2212/mcpeventshkhb/releases/download/v0.1.0/homebridge-events-mcp-0.1.0.tgz
 ```
 
-Variables de entorno:
+### Puesta en marcha en tres comandos
+
+```bash
+homebridge-events-mcp init --for openclaw      # o hermes, claude-code, webhook
+homebridge-events-mcp doctor --http --env-file ~/.homebridge-events-mcp/server.env \
+  --config ~/.homebridge-events-mcp/agents.json --state ~/.homebridge-events-mcp/state.json
+homebridge-events-mcp --http --env-file … --config … --state …
+```
+
+**`init`** escribe una configuración que funciona tal cual en
+`~/.homebridge-events-mcp/`: genera los tokens en un `server.env` que solo tú
+puedes leer, deja puesta la vigilancia de fuga, humo y CO, escribe una unidad de
+systemd, y te imprime los pasos exactos que siguen, incluidos los comandos para
+conectar tu agente, sin enseñar ningún secreto. La contraseña de Homebridge
+nunca se pasa como opción: la toma de `HOMEBRIDGE_PASSWORD` si está en el
+entorno, y si no, la rellenas tú en `server.env`. Opciones: `--dir`,
+`--homebridge-url`, `--homebridge-user`, `--agent`, `--role`, `--wake-url`,
+`--no-safety-watches`, `--force`.
+
+**`doctor`** recibe las mismas opciones con las que arrancas el servidor y
+comprueba todo lo que puede fallar, diciendo cómo arreglarlo: que Homebridge
+responde, que el usuario y la contraseña valen, que está en modo inseguro,
+cuántos accesorios y sensores ve, que las vigilancias y los `protected` del
+fichero nombran cosas que existen (con sugerencias si hay una errata), que el
+destino de cada agente responde, que el fichero de estado se puede escribir, y
+con qué reloj se evalúan las franjas horarias. No cambia nada en casa. Con
+`--test-wake` manda además un aviso real a cada agente (arranca una ejecución).
+
+```
+ ok    Configuration read: a shared server for 1 agent: openclaw (control, woken through openclaw).
+ ok    Signed in to Homebridge at http://127.0.0.1:8581 as "admin".
+ ok    23 accessories, of which 6 sensors (doors, motion, leak, smoke) and 2 protected (…).
+ FAIL  Watch 1 of agent "openclaw" (state.held) will never fire: No accessory called "Garage Dor". Did you mean: "Garage Door" (…)?
+       -> Correct it in the configuration file.
+```
+
+### Como servicio
+
+`init` deja una unidad de systemd con las rutas ya puestas, que solo puede
+escribir en su propia carpeta:
+
+```bash
+sudo cp ~/.homebridge-events-mcp/homebridge-events-mcp.service /etc/systemd/system/
+sudo systemctl enable --now homebridge-events-mcp
+journalctl -u homebridge-events-mcp -f      # ahí está también el registro de auditoría
+```
+
+### Con Docker
+
+Para quien tiene Homebridge en un contenedor. El `Dockerfile` está en la raíz y
+hay un servicio de ejemplo en
+[`examples/docker-compose.yml`](examples/docker-compose.yml):
+
+```bash
+docker compose run --rm -e HOMEBRIDGE_PASSWORD='…' homebridge-events \
+  init --for openclaw --dir /data --homebridge-url http://<host-de-homebridge>:8581
+docker compose run --rm homebridge-events doctor --http --env-file /data/server.env \
+  --config /data/agents.json --state /data/state.json
+docker compose up -d
+```
+
+La configuración y las vigilancias viven en el volumen `/data`. Pon `TZ` con tu
+zona horaria: las franjas `during` se evalúan con el reloj del contenedor. Si el
+gateway de tu agente escucha en el `127.0.0.1` de la máquina, el contenedor
+necesita `network_mode: host`.
+
+### A mano
+
+Sin `init`, con variables de entorno:
 
 | Variable | Qué es |
 |---|---|
@@ -86,8 +181,8 @@ Variables de entorno:
 {
   "mcpServers": {
     "homebridge-events": {
-      "command": "node",
-      "args": ["/ruta/a/mcpeventshkhb/dist/cli.js", "--config", "/ruta/a/watches.json"],
+      "command": "homebridge-events-mcp",
+      "args": ["--config", "/ruta/a/watches.json", "--state", "/ruta/a/state.json"],
       "env": {
         "HOMEBRIDGE_URL": "http://192.168.1.10:8581",
         "HOMEBRIDGE_USERNAME": "admin",
@@ -117,7 +212,10 @@ stdio con canal habla solo esa revisión; con `--no-channel` y en modo HTTP se
 ofrece también la de 2026-07-28.
 
 Luego basta con decirle al agente algo como: *"vigila la puerta de entrada y
-avísame si se abre después de las 23:00"*. Él crea la vigilancia.
+avísame si se abre entre las 23:00 y las 07:00"*. Él crea la vigilancia, con la
+franja horaria como filtro, de modo que de día no se le despierta para nada.
+
+`homebridge-events-mcp init --for claude-code` te escribe este montaje.
 
 ## Compatibilidad con otros agentes
 
@@ -308,8 +406,10 @@ con `HOMEBRIDGE_EVENTS_TOKEN` en ese fichero.
 ### `--env-file` y `--no-channel`
 
 - `--env-file <fichero>` lee líneas `CLAVE=valor` (admite comentarios con `#` y
-  comillas). Sirve con cualquier cliente que no permita pasar variables de
-  entorno. Se puede repetir: un fichero posterior pisa al anterior, y lo que
+  comillas). Un valor con espacios o con `#` va entre comillas
+  (`HOMEBRIDGE_PASSWORD="mi clave #1"`): sin ellas, lo que sigue a un espacio y
+  un `#` se toma como comentario. Sirve con cualquier cliente que no permita
+  pasar variables de entorno. Se puede repetir: un fichero posterior pisa al anterior, y lo que
   esté en el entorno real (y no vacío) tiene prioridad sobre todos.
 - `--no-channel` quita las herramientas de vigilancia en la conexión stdio
   directa. Úsalo con clientes que no son Claude Code: los mensajes de canal solo
@@ -528,6 +628,12 @@ caducidad.
 | `state.held` | Algo lleva N segundos seguidos en un valor (puerta abierta 10 min) | `accessory`, `characteristic`, `equals`, `forSeconds` (todos obligatorios) |
 | `accessory.changed` | Cualquier otro cambio (luces, enchufes, lecturas) | `accessory`, `room`, `characteristic` |
 
+Todos admiten además **`during`**: una franja horaria `"HH:MM-HH:MM"` (puede
+cruzar la medianoche, p. ej. `"23:00-07:00"`), en la hora local de la máquina
+donde corre el servidor. Fuera de la franja el evento no se entrega, así que el
+agente no se despierta, ni gasta, para decidir que no era la hora. `doctor`
+enseña qué reloj y qué zona horaria se están usando.
+
 Cada evento lleva un resumen en una frase y el identificador del accesorio:
 
 ```json
@@ -575,11 +681,12 @@ Cada evento lleva un resumen en una frase y el identificador del accesorio:
 | `recent_events` | Eventos de la última hora |
 | `wait_for_event` | Espera (hasta 300 s) al siguiente evento que case. Devuelve `next`; pásalo como `after` en la siguiente llamada para no perder lo que ocurra entre medias |
 | `claim_event` | Reclama un evento antes de actuar, para que no lo atiendan dos agentes |
-| `watch_event` | Crea una vigilancia que despierta al agente; acepta `note`, `once` y `expiresInMinutes` |
+| `watch_event` | Crea una vigilancia que despierta al agente; acepta `note`, `once` y `expiresInMinutes`, y los filtros del evento (incluido `during`) |
 | `unwatch_event` / `list_watches` | Gestionan las vigilancias |
 
-Las de vigilancias solo existen por stdio (directo o puente), que es donde hay
-canal.
+Las de vigilancias existen donde hay una forma de despertar al agente: por
+stdio (directo o puente), que es donde hay canal, y en el servidor compartido
+para los agentes con un destino `wake`.
 
 Si Homebridge deja de responder, las herramientas lo dicen: los listados llevan
 un aviso de que el estado puede estar obsoleto en vez de pasar por actuales.
@@ -608,10 +715,26 @@ Opcional, con `--config`. Ejemplo completo en
 }
 ```
 
-- `watches`: vigilancias fijas, activas desde que arranca la sesión.
+- `watches`: vigilancias fijas, activas desde que arranca la sesión. Son tuyas:
+  el agente no puede borrarlas.
 - `agents`: agentes del servidor compartido (ver más arriba).
 - `protected`: accesorios que quieres tratar como una cerradura.
 - `numericSteps`: paso mínimo por característica numérica.
+
+## Vigilancias que sobreviven a un reinicio
+
+Con `--state <fichero>` las vigilancias que crea un agente se guardan y, cuando
+el servidor vuelve a arrancar (un corte de luz, una actualización), se crean de
+nuevo con el mismo identificador, la misma nota y la misma caducidad. Sin
+`--state` duran lo que dura el proceso. `init` lo deja activado.
+
+- Si al arrancar el accesorio de una vigilancia aún no ha vuelto (Homebridge
+  tarda en publicar los accesorios de algunos plugins), la vigilancia queda
+  pendiente, `list_watches` lo dice (`NOT ACTIVE YET`) y se reintenta sola.
+- Si sigue sin poder crearse 10 minutos después de que Homebridge esté
+  accesible (el accesorio ya no existe), se le dice al agente y se descarta.
+- El fichero no contiene secretos, pero sí las notas de los agentes; solo lo
+  puede leer el usuario que ejecuta el servidor. Un fichero por servidor.
 
 ## Seguridad
 
@@ -629,6 +752,10 @@ Opcional, con `--config`. Ejemplo completo en
   trate como órdenes.
 - Las credenciales solo se leen de variables de entorno y nunca se registran ni
   se devuelven en herramientas.
+- **Registro de auditoría**: cada cambio que hace un agente, y cada intento
+  rechazado por falta de permiso, queda en el registro del servidor
+  (`audit: agent "salon" set "Desk Lamp" On=true`,
+  `audit: REFUSED agent "salon" (control) setting "Back Lock" …`).
 - El modo HTTP exige token y, en `127.0.0.1`, valida la cabecera `Host`.
 
 Aun así, dar a un agente acceso a tu casa es una decisión tuya: revisa qué
@@ -643,7 +770,10 @@ puede accionar antes de dejarlo sin supervisión.
 - No verificado contra una instalación doméstica real, solo contra un
   Homebridge real con accesorios simulados.
 - Los eventos viven en memoria: la última hora o los últimos 1000. Se pierden al
-  reiniciar, y un cursor antiguo se marca como `truncated`.
+  reiniciar, y un cursor antiguo se marca como `truncated`. Las vigilancias, en
+  cambio, sobreviven con `--state`.
+- Lo que ocurre mientras el servidor está parado no se ve: al volver, una
+  vigilancia de "lleva N minutos abierta" empieza a contar desde ese momento.
 - Por stdio el servidor vive lo que vive la sesión del cliente; no vigila la
   casa cuando no hay ningún agente conectado.
 - Las habitaciones son las de la distribución de la interfaz de Homebridge, no
@@ -656,9 +786,15 @@ puede accionar antes de dejarlo sin supervisión.
 - Un accesorio eliminado de Homebridge sigue apareciendo hasta 10 minutos (o
   hasta la siguiente reconexión posterior), para no perder cambios durante un
   reinicio de Homebridge.
-- Un cliente HTTP que deja de leer su respuesta durante 15 segundos es
-  desconectado, para no acumularle eventos en memoria; un stream de eventos se
-  reanuda desde su cursor.
+- Un cliente HTTP que deja de leer su respuesta, o que lee más despacio de lo
+  que se producen eventos y no se pone al día en 15 segundos, es desconectado
+  para no acumularle eventos en memoria; un stream de eventos se reanuda desde
+  su cursor.
+- La instalación desde el repositorio compila al instalar y descarga también
+  las dependencias de desarrollo; es lenta en una Raspberry Pi. El tarball de
+  una versión publicada no tiene ese coste.
+- La imagen Docker está verificada construyéndola y ejecutándola, pero no hay
+  imagen publicada en un registro: se construye desde el repositorio.
 - Cada agente puede mantener como mucho 50 vigilancias de "estado mantenido"
   distintas (200 entre todos).
 - Si dos clientes del mismo agente tienen abiertos streams con el mismo
@@ -669,9 +805,16 @@ puede accionar antes de dejarlo sin supervisión.
 
 ```bash
 npm test                  # pruebas unitarias
-npm run test:integration  # arranca un Homebridge real con accesorios simulados
+npm run test:integration  # arranca un Homebridge real con accesorios simulados,
+                          # e instala el paquete empaquetado sin dependencias de desarrollo
 npm run typecheck
+docker build -t homebridge-events-mcp .
 ```
+
+Publicar una versión: sube una etiqueta `vX.Y.Z` que coincida con `version` en
+`package.json`. El flujo `Release` pasa todas las pruebas, crea la versión en
+GitHub con el tarball y, si el repositorio tiene el secreto `NPM_TOKEN`, la
+publica en npm.
 
 El plugin de pruebas está en `test/fixtures/homebridge-events-testkit`. El
 diseño y el plan están en `docs/superpowers/`.

@@ -1,4 +1,5 @@
 import { ERR, EventsError, type Subscription } from './catalog.js';
+import { describeState } from './engine.js';
 import { resolveAccessory } from './match.js';
 import { sanitizeText } from './sanitize.js';
 import type { Accessory, NewEvent, RawChange, Value } from './types.js';
@@ -178,11 +179,12 @@ export class HeldWatches {
   private fire(w: Watch): void {
     const a = this.deps.list().find((x) => x.id === w.accessoryId);
     const name = sanitizeText(a?.name) || w.accessoryId;
+    const meaning = describeState(w.characteristic, w.equals);
     this.deps.emit({
       name: 'state.held',
       timestamp: new Date(this.now()).toISOString(),
       data: {
-        summary: `${name}: ${w.characteristic} has been ${String(w.equals)} for ${formatDuration(w.forSeconds)}`,
+        summary: meaning ? `${name}: ${meaning} for ${formatDuration(w.forSeconds)}` : `${name}: ${w.characteristic} has been ${String(w.equals)} for ${formatDuration(w.forSeconds)}`,
         accessoryId: w.accessoryId,
         accessoryName: name,
         serviceType: a?.serviceType ?? 'Unknown',

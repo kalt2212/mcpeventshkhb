@@ -115,7 +115,7 @@ describe('ChannelBridge', () => {
     const w = await bridge.add({ event: 'state.held', arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600 }, note: 'close it' });
     source.change(door.id, 'ContactSensorState', 1);
     vi.advanceTimersByTime(600_000);
-    expect(sent.at(-1)!.content).toBe('Front Door: ContactSensorState has been 1 for 10 min\nnote: close it');
+    expect(sent.at(-1)!.content).toBe('Front Door: contact opened for 10 min\nnote: close it');
     expect(hub.held.size).toBe(1);
     bridge.remove(w.id);
     expect(hub.held.size).toBe(0);

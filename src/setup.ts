@@ -32,6 +32,8 @@ export interface InitDeps {
   cliPath: string;
   nodePath: string;
   user: string;
+  /** Running inside a container, where there is no systemd and commands are arguments to the image. */
+  container?: boolean;
 }
 
 export interface InitResult {
@@ -148,7 +150,7 @@ export function init(argv: string[], deps: InitDeps): InitResult {
 
   // A service needs a path that will still be there tomorrow, which the npx cache is not.
   const fromNpx = /[\\/]_npx[\\/]/.test(deps.cliPath);
-  const service = host !== 'claude-code' && !fromNpx;
+  const service = host !== 'claude-code' && !fromNpx && !deps.container;
   const unit = `[Unit]
 Description=homebridge-events-mcp: wakes AI agents when something happens at home
 After=network-online.target homebridge.service
@@ -188,10 +190,10 @@ WantedBy=multi-user.target
     steps.push(`Add the server to .mcp.json in your project:\n\`\`\`json\n${snippet}\n\`\`\``);
     steps.push('Start Claude Code with the server loaded as a channel, so the home can wake the session:\n     claude --dangerously-load-development-channels server:homebridge-events');
   } else {
-    const start = [`Start it:\n     ${command}`];
+    const start = [deps.container ? 'Start it: start the container without arguments; it runs the server with this configuration.' : `Start it:\n     ${command}`];
     if (service) {
       start.push(`   or as a service that starts with the machine:\n     sudo cp ${unitFile} /etc/systemd/system/\n     sudo systemctl enable --now homebridge-events-mcp`);
-    } else if (fromNpx) {
+    } else if (fromNpx && !deps.container) {
       start.push('   To run it as a service, install it for good first (npm install -g homebridge-events-mcp) and run init again from there.');
     }
     steps.push(start.join('\n'));
@@ -247,6 +249,9 @@ WantedBy=multi-user.target
     'Wrote:',
     ...files.map((f) => `  ${f}`),
     '',
+    ...(deps.container
+      ? ['This is a container: run the commands below with the same image and the same /data volume,', 'for example: docker run --rm -v homebridge-events:/data <image> doctor …', '']
+      : []),
     'Next:',
     ...steps.map((s, i) => `${i + 1}. ${s}`),
     '',

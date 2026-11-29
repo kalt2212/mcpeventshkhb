@@ -1,0 +1,44 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching "version" in package.json) to publish:
+#   - a GitHub release with the packed tarball, installable with
+#       npm install -g https://github.com/kalt2212/mcpeventshkhb/releases/download/v0.2.0/homebridge-events-mcp-0.2.0.tgz
+#   - the package on npm, if the repository has an NPM_TOKEN secret.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - name: The tag must match the version in package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:integration
+      - run: npm pack
+      - name: GitHub release with the tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" homebridge-events-mcp-*.tgz --generate-notes --verify-tag
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "No NPM_TOKEN secret: skipping the npm publication. The tarball is attached to the GitHub release."
+            exit 0
+          fi
+          npm publish --provenance --access public

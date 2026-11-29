@@ -139,7 +139,7 @@ describe('HeldWatches', () => {
     expect(emitted).toEqual([]);
     vi.advanceTimersByTime(1_000);
     expect(emitted).toHaveLength(1);
-    expect(emitted[0]!.data).toMatchObject({ value: 1, heldSeconds: 600, accessoryName: 'Front Door', summary: 'Front Door: ContactSensorState has been 1 for 10 min' });
+    expect(emitted[0]!.data).toMatchObject({ value: 1, heldSeconds: 600, accessoryName: 'Front Door', summary: 'Front Door: contact opened for 10 min' });
     vi.advanceTimersByTime(3_600_000);
     expect(emitted).toHaveLength(1);
   });
@@ -230,6 +230,36 @@ describe('HeldWatches', () => {
 
   it('rejects a watch on an unknown accessory', () => {
     expect(codeOf(() => held.acquire({ ...sub, accessory: 'Nope' }))).toBe(ERR.NotFound);
+  });
+});
+
+describe('how a held state is worded', () => {
+  const say = (serviceType: string, characteristic: string, value: Value, forSeconds = 600) => {
+    vi.useFakeTimers();
+    try {
+      const a = accessory('Thing', { [characteristic]: value }, { serviceType });
+      const out: NewEvent[] = [];
+      const held = new HeldWatches({ list: () => [a], emit: (e) => out.push(e) });
+      held.acquire({ name: 'state.held', accessory: 'Thing', characteristic, equals: typeof value === 'boolean' ? (value ? 1 : 0) : value, forSeconds });
+      vi.advanceTimersByTime(forSeconds * 1000);
+      return out[0]!.data.summary;
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it('says what the state means for sensors, locks, garage doors and alarms', () => {
+    expect(say('ContactSensor', 'ContactSensorState', 1)).toBe('Thing: contact opened for 10 min');
+    expect(say('ContactSensor', 'ContactSensorState', 0)).toBe('Thing: contact closed for 10 min');
+    expect(say('MotionSensor', 'MotionDetected', true, 90)).toBe('Thing: motion detected for 2 min');
+    expect(say('GarageDoorOpener', 'CurrentDoorState', 0)).toBe('Thing: garage door open for 10 min');
+    expect(say('LockMechanism', 'LockCurrentState', 0, 7200)).toBe('Thing: unlocked for 2 h');
+  });
+
+  it('falls back to the characteristic and its value for anything else', () => {
+    expect(say('Lightbulb', 'On', 1)).toBe('Thing: On has been 1 for 10 min');
+    expect(say('Thermostat', 'TargetTemperature', 21)).toBe('Thing: TargetTemperature has been 21 for 10 min');
+    expect(say('LockMechanism', 'LockCurrentState', 9)).toBe('Thing: LockCurrentState has been 9 for 10 min');
   });
 });
 

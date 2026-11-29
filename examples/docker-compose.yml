@@ -1,0 +1,28 @@
+# homebridge-events-mcp next to a Homebridge that runs in Docker.
+#
+# 1. Write the configuration once (it generates the tokens and prints the next steps):
+#      docker compose run --rm -e HOMEBRIDGE_PASSWORD='<password of the Homebridge UI user>' \
+#        homebridge-events init --for openclaw --dir /data --homebridge-url http://<homebridge-host>:8581
+# 2. Check it:
+#      docker compose run --rm homebridge-events doctor --http --env-file /data/server.env \
+#        --config /data/agents.json --state /data/state.json
+# 3. Start it:
+#      docker compose up -d
+services:
+  homebridge-events:
+    build: https://github.com/kalt2212/mcpeventshkhb.git
+    restart: unless-stopped
+    environment:
+      # "during" time windows ("23:00-07:00") follow this clock.
+      TZ: Europe/Madrid
+    volumes:
+      - homebridge-events:/data
+    ports:
+      # Only this machine can reach it. An agent on another machine needs TLS in front (see the README).
+      - "127.0.0.1:8765:8765"
+    # Homebridge usually runs with network_mode: host. If the agent's host (OpenClaw, Hermes) listens
+    # on this machine's loopback, this container needs the host network too, instead of "ports":
+    # network_mode: host
+
+volumes:
+  homebridge-events:
