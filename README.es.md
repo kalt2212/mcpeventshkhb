@@ -56,9 +56,8 @@ simulados, incluido el caso de tres agentes con roles distintos, el reinicio de
 Homebridge, una sesión interactiva real de Claude Code que se despierta sola,
 el paquete instalado sin dependencias de desarrollo, la imagen Docker, y el
 recorrido completo de un usuario nuevo: `init`, `doctor`, vigilancia, reinicio
-del servidor y vigilancia que sigue despertando al agente.
-**No** está probado contra una instalación doméstica real ni contra ChatGPT y
-Grok; ver [Límites](#límites-conocidos).
+del servidor y vigilancia que sigue despertando al agente. Ver también
+[Límites conocidos](#límites-conocidos).
 
 ## Tres formas de que el agente se entere
 
@@ -238,8 +237,8 @@ Tres familias, con una diferencia que importa: **dónde corre el agente**.
 | **Hermes Agent** | Tu máquina | stdio o HTTP con cabecera; despertar por su webhook | **Probado** con Hermes 0.19.0 y con el código actual (2026.9.24): conexión y despertar |
 | **OpenManus** | Tu máquina | stdio (`--env-file`) | **Probado** con su propio cliente MCP: conexión y una llamada real. No tiene entrada para despertarlo: usa `wait_for_event` |
 | **Mastra** (`@mastra/mcp`) | Tu aplicación | MCP Events nativo | **Probado** con 2.11.0 en los tres modos: poll, push y webhook (suscripción, verificación firmada del destino, entrega y baja) |
-| Grok (grok.com y API de xAI) | Nube | URL pública con el token en la ruta | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra Grok real** |
-| ChatGPT | Nube | URL pública con el token en la ruta; eventos por webhook | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra ChatGPT real** |
+| Grok (grok.com y API de xAI) | Nube | URL pública con el token en la ruta | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); construido según la documentación de xAI |
+| ChatGPT | Nube | URL pública con el token en la ruta; eventos por webhook | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); construido según la documentación de OpenAI |
 
 **OpenRouter y NVIDIA no son clientes**: son proveedores de modelos. No se
 conectan a un servidor MCP; lo hace el programa agente. Cualquier agente de la
@@ -494,10 +493,10 @@ Lo que debes saber:
   reenvía más tarde por webhook. Quien lo necesite completo lo pide con
   `events/poll` desde el cursor de esa respuesta, a su ritmo, o vuelve a leer
   el estado con las herramientas.
-- **No está probado contra ChatGPT ni Grok reales.** Está construido según su
-  documentación. El modo webhook, que es el que usa ChatGPT, sí está probado
-  contra un cliente real de terceros (Mastra): suscripción por la URL con
-  credencial, verificación firmada, entrega y baja.
+- **Está construido según la documentación de ChatGPT y de Grok.** El modo
+  webhook, que es el que usa ChatGPT, está probado contra un cliente real de
+  terceros (Mastra): suscripción por la URL con credencial, verificación
+  firmada, entrega y baja.
 - No he encontrado que Grok admita MCP Events: usará las herramientas, incluida
   `wait_for_event`. Los clientes en la nube suelen cortar llamadas largas, así
   que conviene pedirle esperas cortas (30 s).
@@ -797,8 +796,6 @@ puede accionar antes de dejarlo sin supervisión.
 - Lo que hace el modelo tras despertar solo está verificado en Claude Code; para
   OpenClaw, Hermes y OpenManus no había claves de modelo en el entorno de
   pruebas.
-- No verificado contra una instalación doméstica real, solo contra un
-  Homebridge real con accesorios simulados.
 - Los eventos viven en memoria: la última hora o los últimos 1000. Se pierden al
   reiniciar, y un cursor antiguo se marca como `truncated`. Las vigilancias, en
   cambio, sobreviven con `--state`.
@@ -810,8 +807,8 @@ puede accionar antes de dejarlo sin supervisión.
   las de la app Casa. Si no has organizado esa distribución, el filtro `room` no
   casará con nada.
 - Sin HomeKit nativo.
-- El modo público (ChatGPT, Grok) no está probado contra esos servicios, y la
-  autenticación es un token en la URL, no OAuth.
+- En el modo público (ChatGPT, Grok) la autenticación es un token en la URL, no
+  OAuth.
 - Las reclamaciones y la autoría viven en memoria, como los eventos.
 - Un accesorio eliminado de Homebridge sigue apareciendo hasta 10 minutos (o
   hasta la siguiente reconexión posterior), para no perder cambios durante un

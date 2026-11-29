@@ -1,6 +1,6 @@
 {
   "name": "homebridge-events-mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Wakes AI agents (OpenClaw, Hermes, Claude Code, any MCP client) when something happens at home, through Homebridge. MCP Events, watches that survive restarts, multi-agent.",
   "license": "MIT",
   "repository": {
