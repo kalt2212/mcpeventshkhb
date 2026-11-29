@@ -93,6 +93,17 @@ export class EventLog {
     return { events, cursor: this.cursorFor(position), truncated, hasMore };
   }
 
+  /** The most recent matching events, oldest first. */
+  recent(limit: number, filter?: (e: HomeEvent) => boolean): HomeEvent[] {
+    this.evict();
+    const out: HomeEvent[] = [];
+    for (let i = this.entries.length - 1; i >= 0 && out.length < limit; i--) {
+      const event = this.entries[i]!.event;
+      if (!filter || filter(event)) out.push(event);
+    }
+    return out.reverse();
+  }
+
   onAppend(cb: (e: HomeEvent) => void): () => void {
     this.listeners.add(cb);
     return () => {
