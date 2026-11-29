@@ -7,8 +7,31 @@ import { matches, refMatches, resolveAccessory } from './match.js';
 import { sanitizeText } from './sanitize.js';
 import type { Accessory, AccessorySource, HomeEvent, Value } from './types.js';
 
-/** Service types that can let someone into the home or disarm it. */
-const PROTECTED_TYPES = new Set(['LockMechanism', 'GarageDoorOpener', 'SecuritySystem', 'Door', 'Window']);
+/** Service types that can let someone into the home, open it, or disarm it. Only the security role may operate them. */
+const CRITICAL_TYPES = new Set(['LockMechanism', 'GarageDoorOpener', 'SecuritySystem', 'Door', 'Window', 'Valve']);
+
+/**
+ * Everyday devices the control role may operate out of the box. Anything not listed here, including
+ * service types this build does not know, needs the security role: an allowlist fails closed.
+ */
+const CONTROL_SAFE_TYPES = new Set([
+  'Lightbulb',
+  'Switch',
+  'Outlet',
+  'Fan',
+  'Speaker',
+  'Television',
+  'WindowCovering',
+  'Thermostat',
+  'HeaterCooler',
+  'AirPurifier',
+  'Humidifier',
+  'Dehumidifier',
+  'Faucet',
+  'IrrigationSystem',
+]);
+
+const SCALAR_FORMATS = ['bool', 'float', 'int', 'uint8', 'uint16', 'uint32', 'uint64', 'string'];
 
 export interface HubOptions {
   source: AccessorySource;
@@ -97,8 +120,14 @@ export class Hub {
     return `WARNING: Homebridge has been unreachable${since}. The state shown may be stale and no new events can arrive until it reconnects.`;
   }
 
+  /** Whether writing to this accessory needs the security role: critical service types and anything the owner listed. */
   isProtected(a: Accessory): boolean {
-    return PROTECTED_TYPES.has(a.serviceType) || this.protectedRefs.some((ref) => refMatches(ref, a.id, a.name));
+    return CRITICAL_TYPES.has(a.serviceType) || this.protectedRefs.some((ref) => refMatches(ref, a.id, a.name));
+  }
+
+  /** Whether the control role may operate this accessory: an everyday type on the allowlist, and not protected. */
+  private controlAllowed(a: Accessory): boolean {
+    return CONTROL_SAFE_TYPES.has(a.serviceType) && !this.isProtected(a);
   }
 
   /** Entries of the owner's `protected` list that match nothing: probably a typo, which would leave that device unprotected. */
@@ -157,6 +186,10 @@ export class Hub {
           : `Agent "${agent.name}" is read-only and cannot change accessories. Do not retry: tell the user that only they can change this agent's role.`,
       );
     }
+    // Anything that is not a plain scalar is refused before it reaches Homebridge.
+    if (value === null || typeof value === 'object' || Array.isArray(value)) {
+      throw new EventsError(ERR.InvalidParams, `The value for "${sanitizeText(characteristic, 40)}" must be a single true/false, number or text, not an object or list.`);
+    }
     const accessory = resolveAccessory(ref, this.accessories());
     const target = accessory.characteristics.find((c) => c.type.toLowerCase() === characteristic.toLowerCase());
     const writable = accessory.characteristics.filter((c) => c.canWrite).map((c) => c.type);
@@ -166,10 +199,13 @@ export class Hub {
     if (!target.canWrite) {
       throw new EventsError(ERR.InvalidParams, `${target.type} on "${accessory.name}" is read-only. Writable: ${writable.join(', ') || 'none'}.`);
     }
-    if (this.isProtected(accessory) && agent.role !== 'security') {
+    if (agent.role !== 'security' && !(agent.role === 'control' && this.controlAllowed(accessory))) {
+      const critical = this.isProtected(accessory);
       throw new EventsError(
         ERR.Forbidden,
-        `"${accessory.name}" is a protected device (lock, garage door, alarm or owner-protected) and agent "${agent.name}" is not allowed to operate it. Do not retry or look for another way: tell the user that only they can enable this (--allow-security-control, or the "security" role).`,
+        critical
+          ? `"${accessory.name}" is a protected device (lock, garage door, alarm, valve, or owner-protected) and agent "${agent.name}" is not allowed to operate it. Do not retry or look for another way: tell the user that only they can enable this (--allow-security-control, or the "security" role).`
+          : `"${accessory.name}" is a ${accessory.serviceType} and agent "${agent.name}" may not operate that type. Do not retry or look for another way: tell the user that only they can enable this (the "security" role).`,
       );
     }
     let coerced: Value = value;
@@ -183,6 +219,8 @@ export class Hub {
       if ((min !== undefined && value < min) || (max !== undefined && value > max)) {
         throw new EventsError(ERR.InvalidParams, `${target.type} must be between ${min ?? '-∞'} and ${max ?? '∞'}.`);
       }
+    } else if (!SCALAR_FORMATS.includes(target.format)) {
+      throw new EventsError(ERR.InvalidParams, `${target.type} has an unsupported format and cannot be set through this tool.`);
     }
     if (!this.source.connected) throw this.unreachable();
     // A write that changes nothing causes nothing, so it must not claim whatever happens next.
