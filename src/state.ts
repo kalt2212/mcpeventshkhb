@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { SavedWatches, StoredWatch, WatchStore } from './channel.js';
 
@@ -97,11 +98,14 @@ export class StateFile {
 
   private write(): void {
     const contents: Contents = { version: 1, agents: Object.fromEntries(this.agents) };
-    const tmp = `${this.file}.${process.pid}.tmp`;
+    // The temp name is unpredictable, so another local user cannot pre-create or symlink it.
+    const tmp = `${this.file}.${randomBytes(8).toString('hex')}.tmp`;
     try {
       mkdirSync(path.dirname(this.file), { recursive: true });
-      // Written whole and then renamed, so a crash never leaves half a file.
+      // Written whole and then renamed, so a crash never leaves half a file. The mode is set explicitly,
+      // because the umask can only narrow the mode given at creation, and an existing file keeps its mode.
       writeFileSync(tmp, `${JSON.stringify(contents, null, 2)}\n`, { mode: 0o600 });
+      chmodSync(tmp, 0o600);
       renameSync(tmp, this.file);
       this.warned = false;
     } catch (e) {
