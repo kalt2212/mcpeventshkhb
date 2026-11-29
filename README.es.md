@@ -90,13 +90,15 @@ Necesitas Node.js 22 o superior en la máquina donde lo vayas a ejecutar
 (normalmente la misma de Homebridge).
 
 ```bash
-# Hasta que esté en npm, desde una copia del repositorio:
+npm install -g homebridge-events-mcp     # deja homebridge-events-mcp en tu PATH
+```
+
+Para trabajar sobre el código, desde una copia del repositorio:
+
+```bash
 git clone https://github.com/kalt2212/mcpeventshkhb.git && cd mcpeventshkhb
 npm ci                  # instala y compila
-npm install -g .        # deja homebridge-events-mcp en tu PATH
-
-# Cuando haya una versión publicada en GitHub, basta con su tarball:
-npm install -g https://github.com/kalt2212/mcpeventshkhb/releases/download/v0.1.0/homebridge-events-mcp-0.1.0.tgz
+npm install -g .        # opcional: usa esta copia como homebridge-events-mcp
 ```
 
 No uses `npm install -g github:…`: npm no sabe compilar un paquete instalado
@@ -280,7 +282,7 @@ O sin servidor compartido, directo por stdio:
   "mcp": {
     "casa": {
       "type": "local",
-      "command": ["node", "/ruta/a/mcpeventshkhb/dist/cli.js"],
+      "command": ["homebridge-events-mcp"],
       "environment": {
         "HOMEBRIDGE_URL": "http://127.0.0.1:8581",
         "HOMEBRIDGE_USERNAME": "admin",
@@ -391,8 +393,8 @@ entorno, así que la configuración va en un fichero con `--env-file`.
   "mcpServers": {
     "casa": {
       "type": "stdio",
-      "command": "node",
-      "args": ["/ruta/a/mcpeventshkhb/dist/cli.js", "--no-channel", "--env-file", "/ruta/a/casa.env"]
+      "command": "homebridge-events-mcp",
+      "args": ["--no-channel", "--env-file", "/ruta/a/casa.env"]
     }
   }
 }
@@ -407,7 +409,7 @@ HOMEBRIDGE_PASSWORD=…
 ```
 
 Para compartir la casa con otros agentes, usa el puente en vez de la conexión
-directa: `"args": [".../dist/cli.js", "--connect", "http://127.0.0.1:8765/mcp", "--env-file", "/ruta/a/casa.env"]`,
+directa: `"args": ["--connect", "http://127.0.0.1:8765/mcp", "--env-file", "/ruta/a/casa.env"]`,
 con `HOMEBRIDGE_EVENTS_TOKEN` en ese fichero.
 
 ### `--env-file` y `--no-channel`
@@ -433,7 +435,7 @@ defecto** y conviene entender qué activa antes de usarlo.
 ```bash
 export HOMEBRIDGE_EVENTS_TOKEN="$(openssl rand -hex 32)"      # para uso local, en cabecera
 export HOMEBRIDGE_EVENTS_URL_TOKEN="$(openssl rand -hex 32)"  # distinta, para la URL pública
-node dist/cli.js --http --port 8765 --public-host casa.tudominio.com
+homebridge-events-mcp --http --port 8765 --public-host casa.tudominio.com
 ```
 
 `--public-host` es el nombre público que te da tu túnel HTTPS (Cloudflare
@@ -535,7 +537,7 @@ agente).
 export HB_TOKEN_SALON="$(openssl rand -base64 24)"
 export HB_TOKEN_GUARDIA="$(openssl rand -base64 24)"
 export HB_TOKEN_INFORMES="$(openssl rand -base64 24)"
-node dist/cli.js --http --port 8765 --config agents.json
+homebridge-events-mcp --http --port 8765 --config agents.json
 ```
 
 Cómo se conecta cada agente:
@@ -548,8 +550,8 @@ Cómo se conecta cada agente:
   {
     "mcpServers": {
       "homebridge-events": {
-        "command": "node",
-        "args": ["/ruta/a/mcpeventshkhb/dist/cli.js", "--connect", "http://127.0.0.1:8765/mcp"],
+        "command": "homebridge-events-mcp",
+        "args": ["--connect", "http://127.0.0.1:8765/mcp"],
         "env": { "HOMEBRIDGE_EVENTS_TOKEN": "<el token de este agente>" }
       }
     }
@@ -586,7 +588,7 @@ física y despierta a quien corresponda.
 
 ```bash
 export HOMEBRIDGE_EVENTS_TOKEN="$(openssl rand -base64 24)"
-node dist/cli.js --http --port 8765
+homebridge-events-mcp --http --port 8765
 ```
 
 Con un único token (sin `agents` en la configuración) hay un solo agente,

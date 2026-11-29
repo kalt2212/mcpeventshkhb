@@ -51,10 +51,7 @@ You need Node.js 22+, Homebridge with its web interface, and a user of that
 interface.
 
 ```bash
-# Until it is on npm, from a checkout:
-git clone https://github.com/kalt2212/mcpeventshkhb.git && cd mcpeventshkhb
-npm ci                  # installs and builds
-npm install -g .        # puts homebridge-events-mcp on your PATH
+npm install -g homebridge-events-mcp
 
 homebridge-events-mcp init --for openclaw        # or: hermes, claude-code, webhook
 ```
@@ -217,6 +214,10 @@ a second controller.
 ## Development
 
 ```bash
+git clone https://github.com/kalt2212/mcpeventshkhb.git && cd mcpeventshkhb
+npm ci                    # installs and builds
+npm install -g .          # optional: run this checkout as homebridge-events-mcp
+
 npm test                  # unit tests
 npm run test:integration  # starts a real Homebridge with simulated accessories
 npm run typecheck
