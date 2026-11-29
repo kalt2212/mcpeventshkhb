@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { doctor, report, type Check } from '../src/doctor.js';
 import { fakeAccessory, FakeSource } from './helpers/fakeSource.js';
 
-const baseEnv = { HOMEBRIDGE_URL: 'http://hb:8581', HOMEBRIDGE_USERNAME: 'admin', HOMEBRIDGE_PASSWORD: 'pw' };
+const baseEnv = { HOMEBRIDGE_URL: 'http://127.0.0.1:8581', HOMEBRIDGE_USERNAME: 'admin', HOMEBRIDGE_PASSWORD: 'pw' };
 const agentsEnv = { ...baseEnv, T_CLAW: 'claw-token-0123456789', HOOK: 'hook-token-0123456789' };
 
 function home(): FakeSource {
@@ -70,7 +70,7 @@ describe('doctor', () => {
     expect(texts(checks, 'fail')).toEqual([]);
     const all = texts(checks).join('\n');
     expect(all).toMatch(/one agent over stdio/);
-    expect(all).toMatch(/Signed in to Homebridge at http:\/\/hb:8581 as "admin"/);
+    expect(all).toMatch(/Signed in to Homebridge at http:\/\/127\.0\.0\.1:8581 as "admin"/);
     expect(all).toMatch(/4 accessories, of which 2 sensors \(doors, motion, leak, smoke\) and 1 protected/);
     expect(all).toMatch(/14:05 \(Europe\/Madrid\)/);
     const { text, exitCode } = report(checks);
@@ -79,8 +79,8 @@ describe('doctor', () => {
   });
 
   it('explains an unreachable Homebridge and checks nothing that depends on it', async () => {
-    const checks = await setup({ startError: 'Homebridge is unreachable at http://hb:8581.' }).run([]);
-    expect(texts(checks, 'fail')).toEqual(['Homebridge is unreachable at http://hb:8581.']);
+    const checks = await setup({ startError: 'Homebridge is unreachable at http://127.0.0.1:8581.' }).run([]);
+    expect(texts(checks, 'fail')).toEqual(['Homebridge is unreachable at http://127.0.0.1:8581.']);
     expect(checks.find((c) => c.level === 'fail')!.fix).toMatch(/HOMEBRIDGE_URL.*web interface.*8581/);
     expect(texts(checks).join('\n')).not.toMatch(/accessor/);
   });
@@ -174,7 +174,15 @@ describe('doctor', () => {
   });
 
   it('warns when a password or token would cross the network unencrypted, and not for this machine', async () => {
-    const lan = await setup({ file: { agents: [{ name: 'claw', tokenEnv: 'T_CLAW', role: 'control', wake: { type: 'openclaw', url: 'http://192.168.1.20:18789/hooks/wake', tokenEnv: 'HOOK' } }] } }).run(['--http', '--config', 'c.json'], { ...agentsEnv, HOMEBRIDGE_URL: 'http://192.168.1.10:8581' });
+    const lanFile = { agents: [{ name: 'claw', tokenEnv: 'T_CLAW', role: 'control', wake: { type: 'openclaw', url: 'http://192.168.1.20:18789/hooks/wake', tokenEnv: 'HOOK' } }] };
+    const lanEnv = { ...agentsEnv, HOMEBRIDGE_URL: 'http://192.168.1.10:8581' };
+    // Not allowed: that is the one problem reported, with the way out.
+    const refused = await setup({ file: lanFile }).run(['--http', '--config', 'c.json'], lanEnv);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toMatchObject({ level: 'fail' });
+    expect(refused[0]!.text).toMatch(/the Homebridge password would travel unencrypted to http:\/\/192\.168\.1\.10:8581/);
+    expect(refused[0]!.fix).toMatch(/--allow-plain-http/);
+    const lan = await setup({ file: lanFile }).run(['--http', '--config', 'c.json'], { ...lanEnv, HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP: '1' });
     const warnings = texts(lan, 'warn').join('\n');
     expect(warnings).toMatch(/The Homebridge password travels unencrypted to http:\/\/192\.168\.1\.10:8581/);
     expect(warnings).toMatch(/The wake-up token of agent "claw" travels unencrypted to http:\/\/192\.168\.1\.20:18789/);

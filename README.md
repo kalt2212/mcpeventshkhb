@@ -124,7 +124,7 @@ longer be created.
 | Anything with an HTTP entry point | A JSON `POST`, bearer token and/or Standard Webhooks signature | Covered by the integration tests |
 | Clients with MCP Events (SEP-3415) | `events/poll`, `events/stream`, webhooks | Mastra's client: poll, push and webhook |
 | Any other MCP client (opencode, OpenManus, …) | `wait_for_event` | Connect and tool calls |
-| ChatGPT, Grok (cloud) | Opt-in public mode, read-only by default | **Not tested against those services** |
+| ChatGPT, Grok (cloud) | Opt-in public mode, read-only by default; for ChatGPT set `"webhookId": "event"` on its agent, as OpenAI's guide asks | **Not tested against those services** |
 
 Several agents can share one home: each has its own token and role (`read`,
 `control`, `security`), changes are attributed to whoever made them, agents do
@@ -151,6 +151,12 @@ lock, garage or alarm events always get through.
 
 - Locks, garage doors and alarms cannot be operated unless an agent has the
   `security` role. Add devices a plugin exposes as plain switches to `protected`.
+- A password or token is never sent unencrypted to another machine unless you
+  say so: an `http://` address for Homebridge, a wake-up target or a shared
+  server that is not this machine is refused until you add `--allow-plain-http`
+  (or `HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1`, which `init` writes for you when
+  you give it such an address). Normal on a home network, never across the
+  internet.
 - Everything stays on your network by default. Opening it to cloud agents is a
   separate option, read-only unless you say otherwise per agent.
 - Names and values from the home are sanitised and always delivered as data
@@ -197,7 +203,7 @@ Version 0.1, experimental. It builds on two things that can still change: MCP
 Events (SEP-3415, beta) and Claude Code channels (research preview).
 
 Tested end to end against a real Homebridge 2.5 with simulated accessories:
-333 unit tests and 39 integration tests, including a Homebridge restart, three
+340 unit tests and 39 integration tests, including a Homebridge restart, three
 agents with different roles, the packed package installed without development
 dependencies, and the path a new user follows (init, doctor, a watch, a server
 restart, the watch still waking the agent). Not yet run in a real home, and not

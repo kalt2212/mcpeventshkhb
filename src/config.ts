@@ -61,6 +61,10 @@ Options:
                              environment variables for the server they launch
   --state <file>             keep the watches agents create in this file, so they survive
                              a restart (without it they last while the server runs)
+  --allow-plain-http         accept that a password or token travels unencrypted to another
+                             machine on your network (a Homebridge, a wake-up target or a shared
+                             server reached over http://). Refused without it. Also:
+                             HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1
   --agent <name>             name of the agent on a direct stdio connection (default "local")
   --no-channel               stdio only: do not offer the watch tools. Use it with hosts other than
                              Claude Code, which would never deliver a channel message
@@ -78,6 +82,9 @@ Opening the shared server to cloud-hosted agents (ChatGPT, Grok). OFF by default
                              Anything arriving from the internet is read-only unless allowed below.
   --allow-cloud-control      let the single default agent keep its role when it arrives by URL
                              (with "agents" in the config file, set "cloudControl": true per agent)
+  --webhook-id <message|event>  the id each webhook delivery carries for the single default agent:
+                             its own (default, as the events specification says) or the event id,
+                             which ChatGPT expects (with "agents", set "webhookId": "event")
   --help
 `;
 
@@ -96,17 +103,33 @@ export function plainHttpTo(url: string): string | undefined {
   }
 }
 
-/** The start-up warnings about credentials that travel unencrypted. Homebridge itself serves plain HTTP on a home network, so these are warnings, not refusals. */
-export function cleartextWarnings(config: Config): string[] {
-  const out: string[] = [];
-  const hb = config.bridge ? undefined : plainHttpTo(config.url);
-  if (hb) out.push(`The Homebridge password travels unencrypted to ${hb}. That is how Homebridge's own interface works on a home network; never do this across the internet.`);
+/** A credential that would cross the network unencrypted, and where to. */
+export interface Exposure {
+  what: string;
+  where: string;
+}
+
+/** Every credential this configuration would send over plain HTTP to another machine. */
+export function exposures(config: Config): Exposure[] {
+  const out: Exposure[] = [];
+  if (config.bridge) {
+    const where = plainHttpTo(config.bridge.url);
+    if (where) out.push({ what: "this agent's token", where });
+    return out;
+  }
+  const hb = plainHttpTo(config.url);
+  if (hb) out.push({ what: 'the Homebridge password', where: hb });
   for (const [agent, wake] of config.http?.wake ?? []) {
     const where = plainHttpTo(wake.target.url);
-    // A Hermes target is only signed: its secret never travels.
-    if (where && 'token' in wake.target && wake.target.token) out.push(`The wake-up token of agent "${agent}" travels unencrypted to ${where}. Keep that on a network you trust, or use an https:// address.`);
+    // A target that is only signed (Hermes, or a webhook with just a secret) is sent nothing secret.
+    if (where && 'token' in wake.target && wake.target.token) out.push({ what: `the wake-up token of agent "${agent}"`, where });
   }
   return out;
+}
+
+/** What to log at start-up about those credentials, once the owner has allowed them. */
+export function cleartextWarnings(config: Config): string[] {
+  return exposures(config).map((e) => `${e.what[0]!.toUpperCase()}${e.what.slice(1)} travels unencrypted to ${e.where}, as you allowed. Never do this across the internet.`);
 }
 
 function fail(message: string): never {
@@ -146,6 +169,8 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
   const publicHosts: string[] = [];
   let allowCloudControl = false;
   let statePath: string | undefined;
+  let allowPlainHttp = ['1', 'true', 'yes'].includes((env.HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP ?? '').trim().toLowerCase());
+  let webhookIdEvent = false;
 
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
@@ -153,6 +178,12 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
     if (flag === '--config') configPath = value();
     else if (flag === '--env-file') value();
     else if (flag === '--state') statePath = value();
+    else if (flag === '--allow-plain-http') allowPlainHttp = true;
+    else if (flag === '--webhook-id') {
+      const v = value();
+      if (v !== 'message' && v !== 'event') fail('--webhook-id must be "message" or "event".');
+      webhookIdEvent = v === 'event';
+    }
     else if (flag === '--no-channel') channel = false;
     else if (flag === '--http') http = true;
     else if (flag === '--host') host = value();
@@ -187,7 +218,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
     if (!token) fail(`--connect needs HOMEBRIDGE_EVENTS_TOKEN: the token the shared server gave this agent.`);
     const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [], ...(statePath ? { statePath } : {}) };
     if (configPath) readConfigFile(configPath, readFile, config, env, false);
-    return config;
+    return checked(config, allowPlainHttp);
   }
 
   const need = (name: string): string => env[name]?.trim() || fail(`${name} is not set.\n\n${USAGE}`);
@@ -211,7 +242,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
     if (!token || token.length < 16) {
       fail(`--http needs HOMEBRIDGE_EVENTS_TOKEN set to ${tokenHelp}, or an "agents" list in the config file.`);
     }
-    const agent: Agent = { name: 'default', role, ...(allowCloudControl ? { cloudControl: true } : {}) };
+    const agent: Agent = { name: 'default', role, ...(allowCloudControl ? { cloudControl: true } : {}), ...(webhookIdEvent ? { webhookId: 'event' as const } : {}) };
     config.http.agents.set(token, agent);
     const urlToken = env.HOMEBRIDGE_EVENTS_URL_TOKEN?.trim();
     if (urlToken !== undefined && urlToken !== '') {
@@ -220,6 +251,18 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
       if (urlToken === token) fail('HOMEBRIDGE_EVENTS_URL_TOKEN must be a different secret from HOMEBRIDGE_EVENTS_TOKEN: a URL leaks more easily than a header.');
       config.http.urlTokens.set(urlToken, agent);
     }
+  }
+  return checked(config, allowPlainHttp);
+}
+
+/** Refuses a configuration that would send a credential unencrypted to another machine, unless the owner allowed it. */
+function checked(config: Config, allowPlainHttp: boolean): Config {
+  const [first] = exposures(config);
+  if (first && !allowPlainHttp) {
+    fail(
+      `Refusing to start: ${first.what} would travel unencrypted to ${first.where}, which is plain HTTP to another machine.\n\n` +
+        'If that is your own network, allow it explicitly: add --allow-plain-http, or HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1 to the environment or the env file. Otherwise use an https:// address, or run this next to what it talks to.',
+    );
   }
   return config;
 }
@@ -267,8 +310,9 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
       agents.forEach((a, i) => {
         const where = `Config file ${configPath}: agents[${i}]`;
         if (!isRecord(a)) fail(`${where} must be an object with "name", "tokenEnv" and "role".`);
-        const { name, tokenEnv, role, cloudControl, urlTokenEnv, wake } = a;
+        const { name, tokenEnv, role, cloudControl, urlTokenEnv, wake, webhookId } = a;
         if (cloudControl !== undefined && typeof cloudControl !== 'boolean') fail(`${where}.cloudControl must be true or false.`);
+        if (webhookId !== undefined && webhookId !== 'message' && webhookId !== 'event') fail(`${where}.webhookId must be "message" or "event".`);
         if (typeof name !== 'string' || !AGENT_NAME.test(name)) fail(`${where}.name must be 1-32 letters, digits, "-" or "_".`);
         if (names.has(name)) fail(`${where}: the name "${name}" is used twice.`);
         if (!ROLES.includes(role as Role)) fail(`${where}.role must be one of: ${ROLES.join(', ')}.`);
@@ -279,7 +323,7 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
         if (!secret || secret.length < 16) fail(`${where}: environment variable ${tokenEnv} must hold a secret of at least 16 characters.`);
         if (config.http!.agents.has(secret) || config.http!.urlTokens.has(secret)) fail(`${where}: ${tokenEnv} holds the same token as another agent; every agent needs its own.`);
         names.add(name);
-        const agent: Agent = { name, role: role as Role, ...(cloudControl ? { cloudControl: true } : {}) };
+        const agent: Agent = { name, role: role as Role, ...(cloudControl ? { cloudControl: true } : {}), ...(webhookId === 'event' ? { webhookId: 'event' as const } : {}) };
         config.http!.agents.set(secret, agent);
         if (urlTokenEnv !== undefined) {
           if (typeof urlTokenEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(urlTokenEnv)) fail(`${where}.urlTokenEnv must be the NAME of an environment variable.`);

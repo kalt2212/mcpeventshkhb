@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadConfig } from '../src/config.js';
 
-const env = { HOMEBRIDGE_URL: 'http://hb:8581', HOMEBRIDGE_USERNAME: 'admin', HOMEBRIDGE_PASSWORD: 'pw' };
+const env = { HOMEBRIDGE_URL: 'http://127.0.0.1:8581', HOMEBRIDGE_USERNAME: 'admin', HOMEBRIDGE_PASSWORD: 'pw' };
 const file = (content: string) => () => content;
 const messageOf = (fn: () => unknown) => {
   try {
@@ -15,7 +15,7 @@ const messageOf = (fn: () => unknown) => {
 
 describe('loadConfig', () => {
   it('reads the environment with safe defaults', () => {
-    expect(loadConfig([], env)).toEqual({ url: 'http://hb:8581', username: 'admin', password: 'pw', agent: { name: 'local', role: 'control' }, channel: true, protectedAccessories: [], numericSteps: {}, watches: [] });
+    expect(loadConfig([], env)).toEqual({ url: 'http://127.0.0.1:8581', username: 'admin', password: 'pw', agent: { name: 'local', role: 'control' }, channel: true, protectedAccessories: [], numericSteps: {}, watches: [] });
   });
   it('names the missing variable', () => {
     expect(messageOf(() => loadConfig([], { ...env, HOMEBRIDGE_URL: '' }))).toMatch(/^HOMEBRIDGE_URL is not set/);
@@ -28,14 +28,70 @@ describe('loadConfig', () => {
     expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, publicHosts: [], urlTokens: new Map(), wake: new Map(), agents: new Map([['x'.repeat(24), { name: 'default', role: 'control' }]]) });
   });
   it('reads comments and quotes in an env file the way people write them', () => {
-    const text = ['HOMEBRIDGE_URL=http://hb:8581 # the UI', 'HOMEBRIDGE_USERNAME= # filled in below', 'HOMEBRIDGE_USERNAME=admin', 'HOMEBRIDGE_PASSWORD="my pass #1" # quoted, so kept whole', 'EMPTY=# nothing', "SINGLE='a # b'"].join('\n');
+    const text = ['HOMEBRIDGE_URL=http://127.0.0.1:8581 # the UI', 'HOMEBRIDGE_USERNAME= # filled in below', 'HOMEBRIDGE_USERNAME=admin', 'HOMEBRIDGE_PASSWORD="my pass #1" # quoted, so kept whole', 'EMPTY=# nothing', "SINGLE='a # b'"].join('\n');
     const c = loadConfig(['--env-file', 'x.env'], {}, () => text);
-    expect(c.url).toBe('http://hb:8581');
+    expect(c.url).toBe('http://127.0.0.1:8581');
     expect(c.username).toBe('admin');
     expect(c.password).toBe('my pass #1');
     // A value that is only a comment is empty, not the comment.
     expect(messageOf(() => loadConfig(['--env-file', 'x.env'], {}, () => 'HOMEBRIDGE_URL= # todo\nHOMEBRIDGE_USERNAME=a\nHOMEBRIDGE_PASSWORD=b'))).toMatch(/HOMEBRIDGE_URL is not set/);
   });
+  describe('credentials over plain HTTP to another machine', () => {
+    const lan = { ...env, HOMEBRIDGE_URL: 'http://192.168.1.10:8581' };
+    const allow = { HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP: '1' };
+    const wakeFile = (wake: unknown) => file(JSON.stringify({ agents: [{ name: 'claw', tokenEnv: 'T', role: 'control', wake }] }));
+    const secrets = { T: 't'.repeat(20), HOOK: 'hook-token', SIGN: 'whsec_abc' };
+
+    it('are refused unless the owner allows them, naming what would be exposed', () => {
+      const message = messageOf(() => loadConfig([], lan));
+      expect(message).toMatch(/the Homebridge password would travel unencrypted to http:\/\/192\.168\.1\.10:8581/);
+      expect(message).toMatch(/--allow-plain-http/);
+      expect(message).toMatch(/HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1/);
+      expect(loadConfig(['--allow-plain-http'], lan).url).toBe('http://192.168.1.10:8581');
+      expect(loadConfig([], { ...lan, ...allow }).url).toBe('http://192.168.1.10:8581');
+      // The choice can live in the env file, next to the address it is about.
+      expect(loadConfig(['--env-file', 'e'], {}, () => 'HOMEBRIDGE_URL=http://192.168.1.10:8581\nHOMEBRIDGE_USERNAME=a\nHOMEBRIDGE_PASSWORD=b\nHOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1').url).toBe('http://192.168.1.10:8581');
+    });
+
+    it('are not in question on this machine, nor over https', () => {
+      for (const url of ['http://127.0.0.1:8581', 'http://localhost:8581', 'http://[::1]:8581', 'https://homebridge.example.com']) {
+        expect(loadConfig([], { ...env, HOMEBRIDGE_URL: url }).url, url).toBe(url);
+      }
+    });
+
+    it('cover the token of a wake-up target, but not a target that is only signed', () => {
+      const load = (wake: unknown, extra: Record<string, string> = {}) => loadConfig(['--http', '--config', 'c.json'], { ...env, ...secrets, ...extra }, wakeFile(wake));
+      const openclaw = { type: 'openclaw', url: 'http://192.168.1.20:18789/hooks/wake', tokenEnv: 'HOOK' };
+      expect(messageOf(() => load(openclaw))).toMatch(/the wake-up token of agent "claw" would travel unencrypted to http:\/\/192\.168\.1\.20:18789/);
+      expect(load(openclaw, allow).http!.wake.get('claw')!.target.url).toBe(openclaw.url);
+      expect(messageOf(() => load({ type: 'webhook', url: 'http://192.168.1.20:9000/hook', tokenEnv: 'HOOK' }))).toMatch(/would travel unencrypted/);
+      // Nothing secret is sent to these.
+      expect(load({ type: 'hermes', url: 'http://192.168.1.20:8644/webhooks/casa', secretEnv: 'SIGN' }).http!.wake.size).toBe(1);
+      expect(load({ type: 'webhook', url: 'http://192.168.1.20:9000/hook' }).http!.wake.size).toBe(1);
+      expect(load({ ...openclaw, url: 'http://127.0.0.1:18789/hooks/wake' }).http!.wake.size).toBe(1);
+    });
+
+    it('cover the token a bridge sends to the shared server', () => {
+      const token = { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) };
+      expect(messageOf(() => loadConfig(['--connect', 'http://192.168.1.5:8765/mcp'], token))).toMatch(/this agent's token would travel unencrypted to http:\/\/192\.168\.1\.5:8765/);
+      expect(loadConfig(['--connect', 'http://192.168.1.5:8765/mcp', '--allow-plain-http'], token).bridge!.url).toBe('http://192.168.1.5:8765/mcp');
+      expect(loadConfig(['--connect', 'http://127.0.0.1:8765/mcp'], token).bridge!.url).toBe('http://127.0.0.1:8765/mcp');
+      expect(loadConfig(['--connect', 'https://casa.example.com/mcp'], token).bridge!.url).toBe('https://casa.example.com/mcp');
+    });
+  });
+
+  it('lets the owner say which delivery id a cloud agent expects', () => {
+    const agents = (extra: Record<string, unknown>) => file(JSON.stringify({ agents: [{ name: 'gpt', tokenEnv: 'T', role: 'read', ...extra }] }));
+    const load = (extra: Record<string, unknown>, argv: string[] = []) => loadConfig(['--http', '--config', 'c.json', ...argv], { ...env, T: 't'.repeat(20) }, agents(extra));
+    expect([...load({ webhookId: 'event' }).http!.agents.values()][0]).toEqual({ name: 'gpt', role: 'read', webhookId: 'event' });
+    expect([...load({ webhookId: 'message' }).http!.agents.values()][0]).toEqual({ name: 'gpt', role: 'read' });
+    expect(messageOf(() => load({ webhookId: 'uuid' }))).toMatch(/webhookId must be "message" or "event"/);
+    // With a single agent and no file, a flag says the same.
+    const single = loadConfig(['--http', '--public-host', 'casa.example.com', '--webhook-id', 'event'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(40) });
+    expect([...single.http!.agents.values()][0]).toMatchObject({ name: 'default', webhookId: 'event' });
+    expect(messageOf(() => loadConfig(['--http', '--webhook-id', 'nope'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(40) }))).toMatch(/--webhook-id must be "message" or "event"/);
+  });
+
   it('keeps watches in a state file only when asked', () => {
     expect(loadConfig(['--state', '/var/lib/hbe/state.json'], env).statePath).toBe('/var/lib/hbe/state.json');
     expect(loadConfig([], env)).not.toHaveProperty('statePath');
@@ -143,18 +199,18 @@ describe('loadConfig', () => {
   });
   it('reads settings from an env file, for hosts that cannot pass environment variables', () => {
     const files: Record<string, string> = {
-      'casa.env': ['# Homebridge', 'HOMEBRIDGE_URL=http://hb:8581', 'export HOMEBRIDGE_USERNAME="admin"', "HOMEBRIDGE_PASSWORD='p=w #1'", '', 'IGNORED LINE'].join('\n'),
+      'casa.env': ['# Homebridge', 'HOMEBRIDGE_URL=http://127.0.0.1:8581', 'export HOMEBRIDGE_USERNAME="admin"', "HOMEBRIDGE_PASSWORD='p=w #1'", '', 'IGNORED LINE'].join('\n'),
     };
     const read = (p: string) => files[p] ?? (() => { throw new Error('ENOENT'); })();
     const c = loadConfig(['--env-file', 'casa.env'], {}, read);
-    expect(c).toMatchObject({ url: 'http://hb:8581', username: 'admin', password: 'p=w #1' });
+    expect(c).toMatchObject({ url: 'http://127.0.0.1:8581', username: 'admin', password: 'p=w #1' });
     // The real environment wins over the file.
     expect(loadConfig(['--env-file', 'casa.env'], { HOMEBRIDGE_USERNAME: 'other' }, read).username).toBe('other');
     expect(messageOf(() => loadConfig(['--env-file', 'nope.env'], {}, read))).toMatch(/Could not read env file nope\.env/);
     // Comments after a value, a variable that is set but empty, and a second file.
-    files['b.env'] = ['HOMEBRIDGE_URL=http://second:8581   # the one upstairs', 'HOMEBRIDGE_USERNAME="quoted" # trailing', "HOMEBRIDGE_PASSWORD=has#hash"].join('\n');
+    files['b.env'] = ['HOMEBRIDGE_URL=https://second.example:8581   # the one upstairs', 'HOMEBRIDGE_USERNAME="quoted" # trailing', "HOMEBRIDGE_PASSWORD=has#hash"].join('\n');
     const b = loadConfig(['--env-file', 'casa.env', '--env-file', 'b.env'], { HOMEBRIDGE_USERNAME: '' }, read);
-    expect(b).toMatchObject({ url: 'http://second:8581', username: 'quoted', password: 'has#hash' });
+    expect(b).toMatchObject({ url: 'https://second.example:8581', username: 'quoted', password: 'has#hash' });
     expect(messageOf(() => loadConfig(['--env-file'], {}, read))).toMatch(/--env-file needs a value/);
   });
   it('can turn the channel off for hosts that would never deliver its events', () => {

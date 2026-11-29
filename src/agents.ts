@@ -13,6 +13,12 @@ export interface Agent {
    */
   cloudControl?: boolean;
   /**
+   * Set when this agent's host expects a webhook delivery to carry the event id
+   * as its `webhook-id` (ChatGPT documents that). Otherwise every delivery has
+   * an id of its own, as the events specification requires.
+   */
+  webhookId?: 'event';
+  /**
    * Who the limits and in-flight requests of this connection are counted
    * against, when that is not the agent itself. A caller that arrives from the
    * internet and is cut down to read-only gets its own account: it stands in

@@ -176,7 +176,7 @@ Sin `init`, con variables de entorno:
 
 | Variable | Qué es |
 |---|---|
-| `HOMEBRIDGE_URL` | URL de la interfaz de Homebridge, p. ej. `http://192.168.1.10:8581` |
+| `HOMEBRIDGE_URL` | URL de la interfaz de Homebridge, p. ej. `http://127.0.0.1:8581`. Si está en otra máquina (`http://192.168.1.10:8581`), añade `HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1`: ver [Seguridad](#seguridad) |
 | `HOMEBRIDGE_USERNAME` | Usuario de la interfaz |
 | `HOMEBRIDGE_PASSWORD` | Su contraseña |
 
@@ -479,6 +479,12 @@ Lo que debes saber:
   `Host` diga `localhost`.
 - Quien entra desde internet en solo lectura **no recibe las herramientas de
   vigilancia** del agente: no puede crear, borrar ni leer sus vigilancias.
+- **Identificador de entrega.** La especificación de MCP Events pide que cada
+  entrega webhook lleve un `webhook-id` propio, no derivado del evento, y eso
+  es lo que se envía por defecto. La guía de OpenAI para ChatGPT pide lo
+  contrario: que sea igual al `eventId`. Para el agente de ChatGPT, pon
+  `"webhookId": "event"` en su entrada de `agents` (o `--webhook-id event` si
+  solo hay un agente).
 - **No está probado contra ChatGPT ni Grok reales.** Está construido según su
   documentación. El modo webhook, que es el que usa ChatGPT, sí está probado
   contra un cliente real de terceros (Mastra): suscripción por la URL con
@@ -759,6 +765,14 @@ nuevo con el mismo identificador, la misma nota y la misma caducidad. Sin
   trate como órdenes.
 - Las credenciales solo se leen de variables de entorno y nunca se registran ni
   se devuelven en herramientas.
+- **Nada secreto viaja sin cifrar a otra máquina sin que lo aceptes.** Si la
+  dirección de Homebridge, la de un destino `wake` con token o la del servidor
+  compartido (`--connect`) es `http://` hacia otra máquina, el servidor se niega
+  a arrancar y dice qué credencial quedaría expuesta. En tu red de casa es lo
+  habitual (la interfaz de Homebridge se sirve así): acéptalo con
+  `--allow-plain-http` o `HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1`, y lo avisará
+  en cada arranque. `init` lo deja escrito por ti cuando le das una dirección
+  así. En la misma máquina (`127.0.0.1`) o con `https://` no hace falta nada.
 - **Registro de auditoría**: cada cambio que hace un agente, y cada intento
   rechazado por falta de permiso, queda en el registro del servidor
   (`audit: agent "salon" set "Desk Lamp" On=true`,

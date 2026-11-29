@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { AGENT_NAME, ROLES, type Role } from './agents.js';
-import { ConfigError } from './config.js';
+import { ConfigError, plainHttpTo } from './config.js';
 
 const HOSTS = ['openclaw', 'hermes', 'claude-code', 'webhook'] as const;
 type Host = (typeof HOSTS)[number];
@@ -137,6 +137,11 @@ export function init(argv: string[], deps: InitDeps): InitResult {
   const name = agent ?? (host === 'claude-code' ? 'local' : host === 'webhook' ? 'agent' : host);
   const tokenEnv = `HB_TOKEN_${name.toUpperCase().replace(/-/g, '_')}`;
   const watches = safety ? [SAFETY_WATCH] : [];
+  // Asking for an address on another machine over http:// is the owner saying that network is theirs.
+  // The server refuses such addresses unless told so, and this is where that is written down.
+  const exposed: string[] = [];
+  const homebridgeAt = plainHttpTo(url);
+  if (homebridgeAt) exposed.push(`the Homebridge password travels unencrypted to ${homebridgeAt}`);
   let config: Record<string, unknown>;
   const steps: string[] = [];
   const serverArgs =
@@ -165,7 +170,10 @@ export function init(argv: string[], deps: InitDeps): InitResult {
       wake = { type: 'webhook', url: wakeUrl!, tokenEnv: 'WAKE_TOKEN' };
     }
     config = { agents: [{ name, tokenEnv, role, wake: { ...wake, watches } }] };
+    const wakeAt = plainHttpTo(String(wake.url));
+    if (wakeAt && wake.tokenEnv) exposed.push(`the wake-up token travels unencrypted to ${wakeAt}`);
   }
+  if (exposed.length) env.push('', '# You gave an http:// address on another machine. Remove this line if you move to https.', 'HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1');
 
   // A service needs a path that will still be there tomorrow, which the npx cache is not.
   const fromNpx = /[\\/]_npx[\\/]/.test(deps.cliPath);
@@ -271,6 +279,9 @@ WantedBy=multi-user.target
     '',
     ...(deps.container
       ? ['This is a container: run the commands below with the same image and the same /data volume,', 'for example: docker run --rm -v homebridge-events:/data <image> doctor …', '']
+      : []),
+    ...(exposed.length
+      ? [`Note: with the addresses you gave, ${exposed.join(' and ')}. That is normal on a home network and never`, `acceptable across the internet. ${path.basename(envFile)} records that you accept it (HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1).`, '']
       : []),
     'Next:',
     ...steps.map((s, i) => `${i + 1}. ${s}`),

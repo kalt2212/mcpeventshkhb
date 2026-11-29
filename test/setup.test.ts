@@ -62,6 +62,24 @@ describe('init', () => {
     expect(() => load()).toThrow(/HOMEBRIDGE_PASSWORD is not set/);
   });
 
+  it('records the owner\'s consent when the address given means a password crosses the home network unencrypted', () => {
+    const { text } = run(['--for', 'openclaw', '--homebridge-url', 'http://192.168.1.10:8581'], { HOMEBRIDGE_PASSWORD: 'pw' });
+    expect(envOf().HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP).toBe('1');
+    expect(text).toMatch(/travels unencrypted.*192\.168\.1\.10.*HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1/s);
+    // What init wrote starts as it is.
+    expect(load().url).toBe('http://192.168.1.10:8581');
+    rmSync(dir, { recursive: true, force: true });
+    // On the same machine there is nothing to consent to.
+    const local = run(['--for', 'openclaw'], { HOMEBRIDGE_PASSWORD: 'pw' });
+    expect(envOf().HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP).toBeUndefined();
+    expect(local.text).not.toMatch(/unencrypted/);
+    rmSync(dir, { recursive: true, force: true });
+    // The same for a wake-up address on another machine.
+    run(['--for', 'webhook', '--wake-url', 'http://192.168.1.30:9000/wake'], { HOMEBRIDGE_PASSWORD: 'pw' });
+    expect(envOf().HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP).toBe('1');
+    expect(load().http!.wake.size).toBe(1);
+  });
+
   it('writes a systemd unit that runs the installed program as the current user and may only write its own folder', () => {
     run(['--for', 'openclaw']);
     const unit = read('homebridge-events-mcp.service');

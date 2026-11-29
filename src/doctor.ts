@@ -125,8 +125,9 @@ export async function doctor(argv: string[], deps: DoctorDeps): Promise<Check[]>
     );
   } catch (e) {
     if (!(e instanceof ConfigError)) throw e;
-    // The usage text that follows some configuration errors is noise here.
-    checks.push({ level: 'fail', text: e.message.split('\n\n')[0]! });
+    // The usage text that follows some configuration errors is noise here; an explanation of the way out is not.
+    const [text, more] = e.message.split('\n\n');
+    checks.push({ level: 'fail', text: text!, ...(more && !more.startsWith('homebridge-events-mcp') ? { fix: more } : {}) });
     return checks;
   }
   checks.push({ level: 'ok', text: `Configuration read: ${describe(config)}.` });
@@ -148,8 +149,7 @@ export async function doctor(argv: string[], deps: DoctorDeps): Promise<Check[]>
     if (problem === undefined) checks.push({ level: 'ok', text: `The shared server at ${where} answers and accepts this agent's token.` });
     else if (/rejected this agent's token/.test(problem)) checks.push({ level: 'fail', text: `The shared server at ${where} rejected this agent's token.`, fix: 'HOMEBRIDGE_EVENTS_TOKEN must hold the token the shared server has for this agent.' });
     else checks.push({ level: 'fail', text: problem, fix: 'Start the shared server (homebridge-events-mcp --http …) or correct the --connect URL.' });
-    const where2 = cleartextWarnings(config);
-    for (const text of where2) checks.push({ level: 'warn', text });
+    for (const text of cleartextWarnings(config)) checks.push({ level: 'warn', text });
     return checks;
   }
 

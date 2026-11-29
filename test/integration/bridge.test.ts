@@ -46,17 +46,20 @@ describe('the bridge when the shared server does not answer', () => {
     }
   }, 30_000);
 
-  it('warns when the token would travel unencrypted to another machine, and not for this machine', async () => {
-    const stderrOf = (url: string) =>
+  it('refuses to send the token unencrypted to another machine unless allowed, and says nothing for this machine', async () => {
+    const stderrOf = (url: string, extra: Record<string, string> = {}) =>
       new Promise<string>((resolve) => {
-        const child = spawn('node', [cli, '--connect', url], { env: { ...(process.env as Record<string, string>), HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24), NO_PROXY: '*', no_proxy: '*' }, stdio: ['pipe', 'ignore', 'pipe'] });
+        const child = spawn('node', [cli, '--connect', url], { env: { ...(process.env as Record<string, string>), HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24), NO_PROXY: '*', no_proxy: '*', ...extra }, stdio: ['pipe', 'ignore', 'pipe'] });
         let err = '';
         child.stderr.on('data', (c) => (err += c));
         setTimeout(() => child.stdin.end(), 1500);
         child.on('exit', () => resolve(err));
         setTimeout(() => child.kill('SIGKILL'), 8000).unref();
       });
-    expect(await stderrOf('http://192.0.2.10:8765/mcp')).toMatch(/WARNING: connecting to http:\/\/192\.0\.2\.10:8765 over plain HTTP\. This agent's token travels unencrypted/);
-    expect(await stderrOf(`http://127.0.0.1:${port}/mcp`)).not.toMatch(/plain HTTP/);
+    // Refused unless the owner says that network is theirs...
+    expect(await stderrOf('http://192.0.2.10:8765/mcp')).toMatch(/Refusing to start: this agent's token would travel unencrypted to http:\/\/192\.0\.2\.10:8765[\s\S]*--allow-plain-http/);
+    // ...then allowed, and said every time it starts.
+    expect(await stderrOf('http://192.0.2.10:8765/mcp', { HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP: '1' })).toMatch(/WARNING: This agent's token travels unencrypted to http:\/\/192\.0\.2\.10:8765, as you allowed/);
+    expect(await stderrOf(`http://127.0.0.1:${port}/mcp`)).not.toMatch(/unencrypted/);
   }, 30_000);
 });

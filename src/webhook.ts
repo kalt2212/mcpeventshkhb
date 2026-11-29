@@ -283,6 +283,8 @@ interface WebhookSub {
   announcing: boolean;
   /** Bumped when deliveries are suspended, so that attempts scheduled before it do nothing afterwards. */
   epoch: number;
+  /** Whether deliveries carry the event id as their `webhook-id`, for a receiver that expects it. */
+  eventIdAsMessageId: boolean;
   stop: () => void;
   expiry?: Timer;
 }
@@ -476,6 +478,7 @@ export class WebhookManager {
       lostReported: 0,
       announcing: false,
       epoch: 0,
+      eventIdAsMessageId: agent.webhookId === 'event',
       stop: () => {},
     };
     // Listen before reading the backlog, in the same tick, so nothing falls in between.
@@ -628,9 +631,10 @@ export class WebhookManager {
       });
     }
     s.inflight.add(e.seq);
-    // The id of this message: one event on one subscription. Kept across its retries, and never the
-    // event id, which every subscription that matches the event shares.
-    void this.deliver(s, e, 0, `msg_${randomBytes(15).toString('base64url')}`, s.epoch);
+    // The id of this message: one event on one subscription, kept across its retries. The specification
+    // forbids deriving it from the event id, which every subscription that matches the event shares; the
+    // exception is a receiver the owner declared to expect exactly that.
+    void this.deliver(s, e, 0, s.eventIdAsMessageId ? e.eventId : `msg_${randomBytes(15).toString('base64url')}`, s.epoch);
   }
 
   /** Records that an event will not reach this subscriber, to be said by a gap envelope or the next refresh. */

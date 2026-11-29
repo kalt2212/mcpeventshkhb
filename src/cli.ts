@@ -126,13 +126,13 @@ async function main(): Promise<void> {
     return;
   }
 
+  for (const warning of cleartextWarnings(config)) log(`WARNING: ${warning}`);
   const state = config.statePath ? new StateFile(config.statePath, log) : undefined;
   if (config.bridge) {
     await runBridge(config, state);
     return;
   }
 
-  for (const warning of cleartextWarnings(config)) log(`WARNING: ${warning}`);
   const source = new HomebridgeSource({ url: config.url, username: config.username, password: config.password, log });
   const hub = new Hub({
     source,
@@ -208,10 +208,7 @@ async function main(): Promise<void> {
 async function runBridge(config: Config, state: StateFile | undefined): Promise<void> {
   const { url, token } = config.bridge!;
   const remote = new RemoteHome({ url, token, version: version(), log });
-  const target = new URL(url);
-  if (target.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)) {
-    log(`WARNING: connecting to ${redact(url)} over plain HTTP. This agent's token travels unencrypted; only do this on a network you trust, or use an https:// address.`);
-  }
+
   // The agent's host is waiting for this process to answer on stdio, so a shared server that is slow
   // to answer, or accepts the connection and then says nothing, must not hold that up.
   const first = remote.connect().catch((e: unknown) => log(`${e instanceof Error ? e.message : String(e)} Will keep trying when tools are used.`));

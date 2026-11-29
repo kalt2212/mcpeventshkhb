@@ -170,6 +170,27 @@ describe('WebhookManager', () => {
     expect(events()).toHaveLength(2);
   });
 
+  it('for an agent whose host expects it, sends the event id as the delivery id', async () => {
+    // ChatGPT documents `webhook-id` as "the same value as the body's eventId"; the specification says otherwise.
+    const gpt = { name: 'gpt', role: 'read' as const, webhookId: 'event' as const };
+    await subscribe(gpt);
+    await subscribe(alice);
+    let failures = 1;
+    respond = (body, n) => (body.type ? echo(body) : failures-- > 0 ? { status: 500, body: '' } : { status: 204, body: '' });
+    source.change(door.id, 'ContactSensorState', 1);
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const sent = events();
+    const eventId = sent[0]!.body.eventId;
+    const ids = new Set(sent.map((p) => p.headers['webhook-id']));
+    // One of the two subscriptions uses the event id, kept across its retry; the other its own message id.
+    expect(ids.has(eventId)).toBe(true);
+    expect([...ids].filter((id) => id !== eventId)).toHaveLength(1);
+    expect([...ids].find((id) => id !== eventId)).toMatch(/^msg_/);
+    // Control envelopes keep ids of their own either way.
+    expect(posts.filter((p) => p.body.type === 'verification').every((p) => /^msg_verification_/.test(p.headers['webhook-id']!))).toBe(true);
+  });
+
   it('takes 410 Gone as "not this event again", and keeps the subscription', async () => {
     await subscribe();
     respond = (body) => (body.type ? echo(body) : { status: 410, body: '' });

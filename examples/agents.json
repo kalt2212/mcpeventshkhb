@@ -51,6 +51,13 @@
           }
         ]
       }
+    },
+    {
+      "name": "chatgpt",
+      "tokenEnv": "HB_TOKEN_CHATGPT",
+      "urlTokenEnv": "HB_URL_CHATGPT",
+      "role": "read",
+      "webhookId": "event"
     }
   ]
 }
