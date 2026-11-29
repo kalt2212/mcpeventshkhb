@@ -61,7 +61,9 @@ describe('EventLog', () => {
     log.append(ev());
     const r = log.read('b:0', { maxAgeMs: 5_000 });
     expect(r.events.map((e) => e.seq)).toEqual([2]);
-    expect(r.truncated).toBe(false);
+    // Events were skipped for being too old, so the reader is told there is a gap.
+    expect(r.truncated).toBe(true);
+    expect(log.read(r.cursor, { maxAgeMs: 5_000 }).truncated).toBe(false);
   });
 
   it('evicts beyond maxEvents and reports truncation for a cursor that fell out', () => {

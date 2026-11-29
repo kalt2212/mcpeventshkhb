@@ -16,6 +16,9 @@ interface Watch {
   lease?: Timer;
 }
 
+/** How often a due report is re-checked while Homebridge is unreachable. */
+const RECHECK_MS = 30_000;
+
 /** Each distinct watch holds a timer and can add an event to the shared log, so the number is bounded. */
 export const MAX_HELD_WATCHES = 200;
 
@@ -38,6 +41,8 @@ export class HeldWatches {
       setTimer?: (cb: () => void, ms: number) => Timer;
       clearTimer?: (t: Timer) => void;
       now?: () => number;
+      /** Whether the home can currently be seen. A held state is never reported on stale information. */
+      connected?: () => boolean;
     },
   ) {
     this.setTimer = deps.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
@@ -101,11 +106,20 @@ export class HeldWatches {
 
   private arm(w: Watch): void {
     if (w.timer || w.fired) return;
+    this.schedule(w, w.forSeconds * 1000);
+  }
+
+  private schedule(w: Watch, ms: number): void {
     w.timer = this.setTimer(() => {
       w.timer = undefined;
+      // While Homebridge is unreachable nobody knows whether the state still holds; check again shortly.
+      if (this.deps.connected && !this.deps.connected()) {
+        this.schedule(w, RECHECK_MS);
+        return;
+      }
       w.fired = true;
       this.fire(w);
-    }, w.forSeconds * 1000);
+    }, ms);
     w.timer.unref?.();
   }
 

@@ -167,6 +167,13 @@ describe('events through tools', () => {
   });
 });
 
+describe('owner configuration mistakes', () => {
+  it('reports protected entries that match no accessory, so a typo does not leave a garage unprotected', () => {
+    const { hub } = home({ protectedAccessories: ['Garage Relay', 'Garaje Relé', 'frontdoor-0123456789abcdef'] });
+    expect(hub.unmatchedProtected()).toEqual(['Garaje Relé']);
+  });
+});
+
 describe('stale state', () => {
   it('warns in front of listings and details while Homebridge is down', () => {
     const { hub, source } = home();

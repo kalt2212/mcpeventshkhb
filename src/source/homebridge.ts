@@ -29,6 +29,8 @@ interface UiRoom {
 
 const HOUSEKEEPING = new Set(['ProtocolInformation', 'AccessoryInformation']);
 const MAX_BACKOFF_MS = 30_000;
+/** How often to retry after Homebridge rejected the credentials. */
+const AUTH_RETRY_MS = 5 * 60_000;
 /** A host that accepts the connection and then says nothing must not stall a retry or a tool call. */
 const REQUEST_TIMEOUT_MS = 10_000;
 /** How long an accessory may be absent from Homebridge before it is forgotten. */
@@ -251,7 +253,8 @@ export class HomebridgeSource implements AccessorySource {
       if (this.stopped) return;
       this.connect().catch((e) => {
         this.setStatus({ connected: false, error: message(e) });
-        this.backoff = Math.min(this.backoff * 2, MAX_BACKOFF_MS);
+        // Wrong credentials will not fix themselves; do not hammer the login endpoint.
+        this.backoff = /username or password/i.test(message(e)) ? AUTH_RETRY_MS : Math.min(this.backoff * 2, MAX_BACKOFF_MS);
         this.scheduleRetry(this.backoff);
       });
     }, delayMs);

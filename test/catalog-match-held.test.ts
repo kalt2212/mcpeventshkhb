@@ -191,6 +191,32 @@ describe('HeldWatches', () => {
     expect(held.size).toBe(0);
   });
 
+  it('does not assert a held state while Homebridge is unreachable', () => {
+    let connected = true;
+    const cautious = new HeldWatches({ list: () => [door], emit: (e) => emitted.push(e), connected: () => connected });
+    cautious.acquire(sub);
+    cautious.onChange(change(1));
+    connected = false;
+    vi.advanceTimersByTime(600_000);
+    expect(emitted).toEqual([]);
+    connected = true;
+    vi.advanceTimersByTime(30_000);
+    expect(emitted).toHaveLength(1);
+  });
+
+  it('drops the pending report if the value changed while Homebridge was unreachable', () => {
+    let connected = true;
+    const cautious = new HeldWatches({ list: () => [door], emit: (e) => emitted.push(e), connected: () => connected });
+    cautious.acquire(sub);
+    cautious.onChange(change(1));
+    connected = false;
+    vi.advanceTimersByTime(600_000);
+    connected = true;
+    cautious.onChange(change(0));
+    vi.advanceTimersByTime(60_000);
+    expect(emitted).toEqual([]);
+  });
+
   it('rejects a watch on an unknown accessory', () => {
     expect(codeOf(() => held.acquire({ ...sub, accessory: 'Nope' }))).toBe(ERR.NotFound);
   });

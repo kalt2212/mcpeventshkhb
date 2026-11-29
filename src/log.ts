@@ -82,6 +82,8 @@ export class EventLog {
     let hasMore = false;
     for (const { event, at } of this.entries) {
       if (event.seq <= after) continue;
+      // Events left out for being too old are a gap the reader must be told about.
+      if (at < minAt && (!opts.filter || opts.filter(event))) truncated = true;
       const wanted = at >= minAt && (!opts.filter || opts.filter(event));
       if (wanted && events.length >= limit) {
         hasMore = true;

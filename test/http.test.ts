@@ -134,6 +134,41 @@ describe('HTTP server shared by several agents', () => {
     expect(hub.held.size).toBe(0);
   });
 
+  it('releases a stream when the client cancels it but keeps its connection open', async () => {
+    const before = hub.log.listenerCount;
+    const alice = await connect('alice');
+    const abort = new AbortController();
+    const stream = alice.request({ method: 'events/stream', params: { name: 'sensor.triggered', cursor: null } }, Any, { signal: abort.signal, timeout: 60_000 }).catch(() => undefined);
+    await until(() => hub.log.listenerCount === before + 1);
+    abort.abort();
+    await stream;
+    await until(() => hub.log.listenerCount === before);
+    // The client is still usable afterwards.
+    expect((await tool(alice, 'list_event_types')).isError).toBe(false);
+  });
+
+  it('does not cancel anything when a cancellation could refer to two different requests', async () => {
+    const before = hub.log.listenerCount;
+    const open = async () => {
+      const c = await connect('alice');
+      const abort = new AbortController();
+      const done = c.request({ method: 'events/stream', params: { name: 'sensor.triggered', cursor: null } }, Any, { signal: abort.signal, timeout: 60_000 }).catch(() => undefined);
+      return { c, abort, done };
+    };
+    const one = await open();
+    const two = await open();
+    await until(() => hub.log.listenerCount === before + 2);
+    // Both clients are the same agent and both streams have the same request id.
+    one.abort.abort();
+    await one.done;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(hub.log.listenerCount).toBe(before + 2);
+    await one.c.close();
+    await until(() => hub.log.listenerCount === before + 1);
+    await two.c.close();
+    await until(() => hub.log.listenerCount === before);
+  });
+
   for (const era of ['2025-06-18', '2026-07-28']) {
     it(`releases a stream when the connection is dropped without a clean cancel (${era})`, async () => {
       const before = hub.log.listenerCount;

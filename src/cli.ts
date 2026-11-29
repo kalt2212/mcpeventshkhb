@@ -94,6 +94,17 @@ async function main(): Promise<void> {
   // Give Homebridge a moment so the first tool call sees accessories, but never hold up the MCP handshake for long.
   await Promise.race([hub.start(), new Promise((r) => setTimeout(r, 3000))]);
 
+  let warnedProtected = false;
+  const checkProtected = () => {
+    if (warnedProtected || !source.connected) return;
+    warnedProtected = true;
+    for (const ref of hub.unmatchedProtected()) {
+      log(`WARNING: "protected" lists "${ref}", but no accessory has that name or id. If it is a typo, that device is NOT protected.`);
+    }
+  };
+  checkProtected();
+  source.on('status', checkProtected);
+
   const shutdown = async () => {
     await hub.stop();
     process.exit(0);

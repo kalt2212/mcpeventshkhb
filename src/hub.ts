@@ -49,7 +49,7 @@ export class Hub {
     this.now = opts.now ?? Date.now;
     this.claims = new Claims(this.now);
     this.attribution = new Attribution(10_000, this.now);
-    this.held = new HeldWatches({ list: () => this.source.list(), emit: (e) => this.log.append(e) });
+    this.held = new HeldWatches({ list: () => this.source.list(), emit: (e) => this.log.append(e), connected: () => this.source.connected });
     if (!this.source.connected) this.disconnectedSince = this.now();
     this.source.on('change', (c) => {
       this.held.onChange(c);
@@ -95,6 +95,12 @@ export class Hub {
 
   isProtected(a: Accessory): boolean {
     return PROTECTED_TYPES.has(a.serviceType) || this.protectedRefs.some((ref) => refMatches(ref, a.id, a.name));
+  }
+
+  /** Entries of the owner's `protected` list that match nothing: probably a typo, which would leave that device unprotected. */
+  unmatchedProtected(): string[] {
+    const all = this.source.list();
+    return this.protectedRefs.filter((ref) => !all.some((a) => refMatches(ref, a.id, a.name)));
   }
 
   /**

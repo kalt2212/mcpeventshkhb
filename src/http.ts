@@ -96,6 +96,14 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     return buildServer(hub, { version: opts.version, agent, ...(opts.webhooks ? { webhooks: opts.webhooks } : {}), ...(channel ? { channel, wakeStyle: 'message' as const } : {}) });
   });
 
+  /**
+   * Requests in flight, by agent and JSON-RPC id. A client that cancels a
+   * long-lived request without closing its connection sends
+   * `notifications/cancelled` in a separate HTTP request; this is how that
+   * finds the request it means.
+   */
+  const inflight = new Map<string, Set<AbortController>>();
+
   const respond = async (req: IncomingMessage, res: ServerResponse) => {
     const auth = authenticate(req, opts, publicMode);
     if (!auth) {
@@ -122,6 +130,30 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
       }
       chunks.push(chunk as Buffer);
     }
+    let message: { id?: unknown; method?: unknown; params?: { requestId?: unknown } } = {};
+    try {
+      const parsed: unknown = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) message = parsed;
+    } catch {
+      // Not JSON: the MCP layer answers that.
+    }
+    const key = (id: unknown) => `${agent.name}\u0000${JSON.stringify(id)}`;
+    if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
+      const targets = inflight.get(key(message.params.requestId));
+      // Two clients of the same agent can use the same id. Cancel only when it is unambiguous;
+      // otherwise the request ends when its connection closes.
+      if (targets?.size === 1) for (const t of targets) t.abort();
+    } else if (message.id !== undefined && typeof message.method === 'string') {
+      const k = key(message.id);
+      const set = inflight.get(k) ?? new Set<AbortController>();
+      set.add(abort);
+      inflight.set(k, set);
+      res.on('close', () => {
+        set.delete(abort);
+        if (set.size === 0) inflight.delete(k);
+      });
+    }
+
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
     const hasBody = chunks.length > 0 && req.method !== 'GET' && req.method !== 'HEAD';
