@@ -164,3 +164,28 @@ Decisiones (mías):
 - Suscripciones en memoria con caducidad; no se concede "sin caducidad".
 
 No verificado: ChatGPT y Grok reales.
+
+## Ampliación: integración con OpenClaw y Hermes Agent
+
+Estado: pedido por el autor ("importante es integrar bien con Hermes y OpenClaw").
+
+Comprobado en vivo, con ambos instalados:
+
+- OpenClaw 2026.9.2 y Hermes Agent 0.19.0 conectan a este servidor por HTTP con
+  cabecera (7 herramientas) y por stdio (10).
+- OpenClaw: `POST /hooks/wake` con `Authorization: Bearer <hooks.token>` y cuerpo
+  `{text, mode}` responde `200 {ok:true, eventOutcome:"queued"}` y arranca una
+  ejecución del agente; token incorrecto, 401.
+- Hermes: `POST /webhooks/<ruta>` firmado al estilo Svix/Standard Webhooks con el
+  secreto de la ruta (`whsec_` + base64, o la cadena tal cual) responde 202 y
+  arranca una ejecución. Hermes 0.19 solo mira las cabeceras `svix-*`.
+
+Diseño: cada agente del servidor compartido puede declarar un destino `wake`
+(`openclaw`, `hermes` o `webhook`). Ese agente tiene su propio puente de
+vigilancias (mismo límite de avisos y prioridades que el canal de Claude Code) y
+recibe las herramientas de vigilancia por HTTP. La URL del destino la escribe el
+dueño, así que es de confianza y puede ser local; no pasa por la protección SSRF
+de los webhooks que piden los suscriptores.
+
+No verificado: lo que hace el modelo tras despertar (no hay clave de modelo en
+el entorno de pruebas); Hermes ≥ 0.22 con las cabeceras `webhook-*`.

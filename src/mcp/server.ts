@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Agent } from '../agents.js';
-import { CHANNEL_INSTRUCTIONS, type ChannelBridge } from '../channel.js';
+import { CHANNEL_INSTRUCTIONS, WAKE_INSTRUCTIONS, type ChannelBridge } from '../channel.js';
 import type { Hub } from '../hub.js';
 import { claimEvent, getAccessory, listAccessories, listEventTypes, recentEvents, setAccessory, waitForEvent } from '../tools.js';
 import type { WebhookManager } from '../webhook.js';
@@ -28,19 +28,26 @@ export interface BuildOptions {
   agent: Agent;
   /** Webhook delivery, when the server is open to the internet. */
   webhooks?: WebhookManager;
-  /** Present on stdio, where the server also acts as a Claude Code channel. */
+  /** Present when this agent can be woken: the server then offers the watch tools. */
   channel?: ChannelBridge;
+  /**
+   * How a wake-up reaches the agent. 'channel' is a Claude Code channel on this
+   * same stdio connection; 'message' is a message its host delivers on its own
+   * (OpenClaw, Hermes or any webhook target).
+   */
+  wakeStyle?: 'channel' | 'message';
 }
 
 /** Builds one MCP server instance over the shared hub. Cheap: the SDK calls this per connection or per request. */
 export function buildServer(hub: Hub, opts: BuildOptions): McpServer {
   const { channel, agent } = opts;
+  const style = opts.wakeStyle ?? 'channel';
   const identity = `You are connected as agent "${agent.name}" with role "${agent.role}" (read: observe only; control: ordinary accessories; security: also locks, garage doors and alarms).`;
   const mcp = new McpServer(
     { name: SERVER_NAME, version: opts.version },
     {
-      instructions: `${channel ? CHANNEL_INSTRUCTIONS : BASE_INSTRUCTIONS}\n${identity}`,
-      ...(channel ? { capabilities: { experimental: { 'claude/channel': {} } } } : {}),
+      instructions: `${channel ? (style === 'channel' ? CHANNEL_INSTRUCTIONS : WAKE_INSTRUCTIONS) : BASE_INSTRUCTIONS}\n${identity}`,
+      ...(channel && style === 'channel' ? { capabilities: { experimental: { 'claude/channel': {} } } } : {}),
     },
   );
 

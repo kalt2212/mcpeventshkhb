@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import { createMcpHandler, hostHeaderValidationResponse, localhostAllowedHostnames } from '@modelcontextprotocol/server';
 import type { Agent } from './agents.js';
+import type { ChannelBridge } from './channel.js';
 import type { Hub } from './hub.js';
 import { buildServer } from './mcp/server.js';
 import type { WebhookManager } from './webhook.js';
@@ -29,6 +30,8 @@ export interface HttpOptions {
    */
   publicHosts?: string[];
   webhooks?: WebhookManager;
+  /** Agent name → the bridge that wakes that agent through its own host. Those agents get the watch tools. */
+  channels?: Map<string, ChannelBridge>;
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -89,7 +92,8 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
   const handler = createMcpHandler((ctx) => {
     const agent = (ctx.authInfo?.extra as { agent?: Agent } | undefined)?.agent;
     if (!agent) throw new Error('request reached the MCP handler without an authenticated agent');
-    return buildServer(hub, { version: opts.version, agent, ...(opts.webhooks ? { webhooks: opts.webhooks } : {}) });
+    const channel = opts.channels?.get(agent.name);
+    return buildServer(hub, { version: opts.version, agent, ...(opts.webhooks ? { webhooks: opts.webhooks } : {}), ...(channel ? { channel, wakeStyle: 'message' as const } : {}) });
   });
 
   const respond = async (req: IncomingMessage, res: ServerResponse) => {
@@ -173,6 +177,7 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     port,
     close: async () => {
       opts.webhooks?.stop();
+      for (const c of opts.channels?.values() ?? []) c.stop();
       await handler.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

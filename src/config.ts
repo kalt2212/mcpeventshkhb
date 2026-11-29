@@ -2,19 +2,26 @@ import { readFileSync } from 'node:fs';
 import { AGENT_NAME, ROLES, type Agent, type Role } from './agents.js';
 import { parseArgs as parseEventArgs } from './catalog.js';
 import type { WatchInput } from './channel.js';
+import { WAKE_TYPES, type WakeTarget } from './wake.js';
 
 export interface Config {
   url: string;
   username: string;
   password: string;
   /** Shared server: bearer token → agent. */
-  http?: { host: string; port: number; agents: Map<string, Agent>; urlTokens: Map<string, Agent>; publicHosts: string[] };
+  http?: { host: string; port: number; agents: Map<string, Agent>; urlTokens: Map<string, Agent>; publicHosts: string[]; wake: Map<string, AgentWake> };
   /** Bridge mode: this process is a client of a shared server instead of talking to Homebridge. */
   bridge?: { url: string; token: string };
   /** Who a direct stdio connection is. */
   agent: Agent;
   protectedAccessories: string[];
   numericSteps: Record<string, number>;
+  watches: WatchInput[];
+}
+
+/** How to wake one agent of the shared server, and the watches it always has. */
+export interface AgentWake {
+  target: WakeTarget;
   watches: WatchInput[];
 }
 
@@ -122,7 +129,7 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
   const config: Config = { url, username, password, agent: { name: agentName, role }, protectedAccessories: [], numericSteps: {}, watches: [] };
   if (publicHosts.length && !http) fail('--public-host only applies to the shared server; add --http.');
   if (allowCloudControl && !publicHosts.length) fail('--allow-cloud-control only applies together with --public-host.');
-  if (http) config.http = { host, port, agents: new Map(), urlTokens: new Map(), publicHosts };
+  if (http) config.http = { host, port, agents: new Map(), urlTokens: new Map(), publicHosts, wake: new Map() };
   if (configPath) readConfigFile(configPath, readFile, config, env, http);
 
   if (config.http && config.http.agents.size === 0) {
@@ -185,7 +192,7 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
       agents.forEach((a, i) => {
         const where = `Config file ${configPath}: agents[${i}]`;
         if (!isRecord(a)) fail(`${where} must be an object with "name", "tokenEnv" and "role".`);
-        const { name, tokenEnv, role, cloudControl, urlTokenEnv } = a;
+        const { name, tokenEnv, role, cloudControl, urlTokenEnv, wake } = a;
         if (cloudControl !== undefined && typeof cloudControl !== 'boolean') fail(`${where}.cloudControl must be true or false.`);
         if (typeof name !== 'string' || !AGENT_NAME.test(name)) fail(`${where}.name must be 1-32 letters, digits, "-" or "_".`);
         if (names.has(name)) fail(`${where}: the name "${name}" is used twice.`);
@@ -208,7 +215,56 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
           }
           config.http!.urlTokens.set(urlSecret, agent);
         }
+        if (wake !== undefined) config.http!.wake.set(name, parseWake(wake, `${where}.wake`, env, configPath));
       });
     }
   }
+}
+
+function parseWatches(watches: unknown, where: string): WatchInput[] {
+  if (watches === undefined) return [];
+  if (!Array.isArray(watches)) fail(`${where} must be a list.`);
+  return watches.map((w, i) => {
+    if (!isRecord(w) || typeof w.event !== 'string') fail(`${where}[${i}] needs an "event".`);
+    try {
+      parseEventArgs(w.event, w.arguments);
+    } catch (e) {
+      fail(`${where}[${i}]: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (w.note !== undefined && typeof w.note !== 'string') fail(`${where}[${i}].note must be text.`);
+    return { event: w.event, arguments: w.arguments, ...(typeof w.note === 'string' ? { note: w.note } : {}) };
+  });
+}
+
+/** Reads an agent's wake target. Secrets are named by environment variable, never written in the file. */
+function parseWake(raw: unknown, where: string, env: NodeJS.ProcessEnv, configPath: string): AgentWake {
+  const at = `Config file ${configPath}: ${where.replace(`Config file ${configPath}: `, '')}`;
+  if (!isRecord(raw)) fail(`${at} must be an object with "type" and "url".`);
+  const { type, url, tokenEnv, secretEnv, agentId, sessionKey, watches, ...rest } = raw;
+  const unknown = Object.keys(rest);
+  if (unknown.length) fail(`${at}: unknown key "${unknown[0]}". Valid keys: type, url, tokenEnv, secretEnv, agentId, sessionKey, watches.`);
+  if (!WAKE_TYPES.includes(type as (typeof WAKE_TYPES)[number])) fail(`${at}.type must be one of: ${WAKE_TYPES.join(', ')}.`);
+  if (typeof url !== 'string' || !/^https?:\/\/\S+$/.test(url)) fail(`${at}.url must be an http:// or https:// URL.`);
+  const secretFrom = (name: unknown, key: string): string | undefined => {
+    if (name === undefined) return undefined;
+    if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) fail(`${at}.${key} must be the NAME of an environment variable (secrets never go in the file).`);
+    const value = env[name]?.trim();
+    if (!value) fail(`${at}: environment variable ${name} is not set.`);
+    return value;
+  };
+  const token = secretFrom(tokenEnv, 'tokenEnv');
+  const secret = secretFrom(secretEnv, 'secretEnv');
+  const fixed = parseWatches(watches, `${at}.watches`);
+  for (const [key, value] of [['agentId', agentId], ['sessionKey', sessionKey]] as const) {
+    if (value !== undefined && (typeof value !== 'string' || value.trim() === '')) fail(`${at}.${key} must be text.`);
+  }
+  if (type === 'openclaw') {
+    if (!token) fail(`${at}: an "openclaw" target needs "tokenEnv": the variable holding OpenClaw's hooks.token.`);
+    return { target: { type, url, token, ...(typeof agentId === 'string' ? { agentId } : {}), ...(typeof sessionKey === 'string' ? { sessionKey } : {}) }, watches: fixed };
+  }
+  if (type === 'hermes') {
+    if (!secret) fail(`${at}: a "hermes" target needs "secretEnv": the variable holding the secret of the Hermes webhook route.`);
+    return { target: { type, url, secret }, watches: fixed };
+  }
+  return { target: { type: 'webhook', url, ...(token ? { token } : {}), ...(secret ? { secret } : {}) }, watches: fixed };
 }

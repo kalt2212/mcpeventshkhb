@@ -25,7 +25,7 @@ describe('loadConfig', () => {
   it('refuses HTTP mode without a real token', () => {
     expect(messageOf(() => loadConfig(['--http'], env))).toMatch(/HOMEBRIDGE_EVENTS_TOKEN/);
     expect(messageOf(() => loadConfig(['--http'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'short' }))).toMatch(/at least 16/);
-    expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, publicHosts: [], urlTokens: new Map(), agents: new Map([['x'.repeat(24), { name: 'default', role: 'control' }]]) });
+    expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, publicHosts: [], urlTokens: new Map(), wake: new Map(), agents: new Map([['x'.repeat(24), { name: 'default', role: 'control' }]]) });
   });
   it('reads flags', () => {
     expect(loadConfig(['--allow-security-control', '--agent', 'salon'], env).agent).toEqual({ name: 'salon', role: 'security' });
@@ -95,6 +95,31 @@ describe('loadConfig', () => {
     expect([...loadConfig(['--http', '--public-host', 'casa.example.com'], single).http!.urlTokens.keys()]).toEqual(['z'.repeat(40)]);
     expect(messageOf(() => loadConfig(['--http', '--public-host', 'casa.example.com'], { ...token, HOMEBRIDGE_EVENTS_URL_TOKEN: 'x'.repeat(40) }))).toMatch(/different secret/);
     expect(messageOf(() => loadConfig(['--http'], single))).toMatch(/only applies together with --public-host/);
+  });
+  it('reads how to wake each agent, with secrets taken from the environment', () => {
+    const agents = [
+      { name: 'claw', tokenEnv: 'T_CLAW', role: 'control', wake: { type: 'openclaw', url: 'http://127.0.0.1:18789/hooks/wake', tokenEnv: 'CLAW_HOOK', agentId: 'main', watches: [{ event: 'sensor.triggered', arguments: { kinds: ['leak'] }, note: 'alert' }] } },
+      { name: 'hermes', tokenEnv: 'T_HERMES', role: 'read', wake: { type: 'hermes', url: 'http://127.0.0.1:8644/webhooks/casa', secretEnv: 'HERMES_ROUTE' } },
+      { name: 'other', tokenEnv: 'T_OTHER', role: 'read', wake: { type: 'webhook', url: 'http://127.0.0.1:9000/hook' } },
+    ];
+    const secrets = { T_CLAW: 'c'.repeat(20), T_HERMES: 'h'.repeat(20), T_OTHER: 'o'.repeat(20), CLAW_HOOK: 'hook-token', HERMES_ROUTE: 'whsec_abc' };
+    const load = (list: unknown, extra: Record<string, string | undefined> = {}) => loadConfig(['--http', '--config', 'c.json'], { ...env, ...secrets, ...extra }, file(JSON.stringify({ agents: list })));
+    const wake = load(agents).http!.wake;
+    expect(wake.get('claw')).toEqual({
+      target: { type: 'openclaw', url: 'http://127.0.0.1:18789/hooks/wake', token: 'hook-token', agentId: 'main' },
+      watches: [{ event: 'sensor.triggered', arguments: { kinds: ['leak'] }, note: 'alert' }],
+    });
+    expect(wake.get('hermes')).toEqual({ target: { type: 'hermes', url: 'http://127.0.0.1:8644/webhooks/casa', secret: 'whsec_abc' }, watches: [] });
+    expect(wake.get('other')).toEqual({ target: { type: 'webhook', url: 'http://127.0.0.1:9000/hook' }, watches: [] });
+    const bad = (w: unknown, extra?: Record<string, string | undefined>) => messageOf(() => load([{ ...agents[0], wake: w }], extra));
+    expect(bad({ type: 'telegram', url: 'http://x' })).toMatch(/type must be one of: openclaw, hermes, webhook/);
+    expect(bad({ type: 'openclaw', url: 'http://x' })).toMatch(/needs "tokenEnv"/);
+    expect(bad({ type: 'hermes', url: 'http://x' })).toMatch(/needs "secretEnv"/);
+    expect(bad({ type: 'openclaw', url: 'ftp://x', tokenEnv: 'CLAW_HOOK' })).toMatch(/url must be an http/);
+    expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'the actual token' })).toMatch(/NAME of an environment variable/);
+    expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'CLAW_HOOK' }, { CLAW_HOOK: undefined })).toMatch(/CLAW_HOOK is not set/);
+    expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'CLAW_HOOK', token: 'inline' })).toMatch(/unknown key "token"/);
+    expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'CLAW_HOOK', watches: [{ event: 'door.opened' }] })).toMatch(/watches\[0\]: Unknown event type/);
   });
   it('reads bridge mode, which needs no Homebridge credentials', () => {
     const c = loadConfig(['--connect', 'http://127.0.0.1:8765/mcp', '--agent', 'salon'], { HOMEBRIDGE_EVENTS_TOKEN: 'salon-secret-0123456' });

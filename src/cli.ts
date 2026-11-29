@@ -10,6 +10,7 @@ import { startHttpServer } from './http.js';
 import { Hub } from './hub.js';
 import { buildServer } from './mcp/server.js';
 import { HomebridgeSource } from './source/homebridge.js';
+import { createWakeSender } from './wake.js';
 import { createSafePost, WebhookManager } from './webhook.js';
 
 const log = (message: string) => process.stderr.write(`[homebridge-events] ${message}\n`);
@@ -101,9 +102,16 @@ async function main(): Promise<void> {
   process.on('SIGTERM', shutdown);
 
   if (config.http) {
-    const { host, agents, urlTokens, publicHosts } = config.http;
+    const { host, agents, urlTokens, publicHosts, wake } = config.http;
+    const channels = new Map<string, ChannelBridge>();
+    for (const [name, w] of wake) {
+      const channel = new ChannelBridge({ subscribe: hubSubscribe(hub), send: createWakeSender(w.target, { log }) });
+      channels.set(name, channel);
+      configWatches(channel, w.watches, (retry) => source.on('status', (s) => s.connected && retry()));
+    }
     const webhooks = publicHosts.length ? new WebhookManager(hub, { post: createSafePost(), log }) : undefined;
-    const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log, publicHosts, urlTokens, ...(webhooks ? { webhooks } : {}) });
+    const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log, publicHosts, urlTokens, channels, ...(webhooks ? { webhooks } : {}) });
+    for (const [name, w] of wake) log(`agent "${name}" is woken through ${w.target.type} at ${new URL(w.target.url).origin}`);
     log(`serving MCP over HTTP at http://${host}:${port}/mcp to ${agents.size} agent(s): ${[...agents.values()].map((a) => `${a.name} (${a.role})`).join(', ')}`);
     if (publicHosts.length) {
       log(`PUBLIC MODE: accepting requests for ${publicHosts.join(', ')}. Webhook delivery is enabled; ${urlTokens.size} agent(s) can connect by URL credential (/mcp/<credential>).`);

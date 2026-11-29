@@ -119,8 +119,8 @@ Tres familias, con una diferencia que importa: **dónde corre el agente**.
 |---|---|---|---|
 | Claude Code | Tu máquina | stdio o puente, con canal | Protocolo probado; sesión real sin probar |
 | **opencode** | Tu máquina | stdio o HTTP con cabecera | **Probado**: opencode 1.19.6 conecta por ambos |
-| OpenClaw | Tu máquina | stdio o HTTP | Sin probar; su documentación admite ambos |
-| Hermes Agent | Tu máquina | stdio o HTTP con cabecera | Sin probar; su documentación admite ambos |
+| **OpenClaw** | Tu máquina | stdio o HTTP con cabecera; despertar por su gateway | **Probado** con OpenClaw 2026.9.2: conexión y despertar |
+| **Hermes Agent** | Tu máquina | stdio o HTTP con cabecera; despertar por su webhook | **Probado** con Hermes 0.19.0: conexión y despertar |
 | Grok (grok.com y API de xAI) | Nube | URL pública con el token en la ruta | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra Grok real** |
 | ChatGPT | Nube | URL pública con el token en la ruta; eventos por webhook | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra ChatGPT real** |
 
@@ -130,8 +130,14 @@ tabla que corra en tu máquina funciona con los modelos que le configures, sean
 de OpenRouter, de NVIDIA o de quien sea. A este servidor le da igual el modelo.
 
 Los agentes que corren en tu máquina usan las herramientas, incluida
-`wait_for_event`. Para que el evento llegue con el agente inactivo hay dos
-vías: el canal (Claude Code) y el webhook de MCP Events (ChatGPT).
+`wait_for_event`. Para que el evento llegue **con el agente inactivo** hay tres
+vías, según el agente: el canal (Claude Code), su propia entrada para
+despertarlo (OpenClaw y Hermes) y el webhook de MCP Events (ChatGPT).
+
+"Probado" significa lo que se pudo comprobar sin una clave de modelo: que el
+agente conecta y lista las herramientas, y que su gateway recibe el aviso y
+arranca una ejecución del agente. Lo que el modelo hace después con el evento
+no está probado.
 
 ### opencode
 
@@ -169,9 +175,62 @@ O sin servidor compartido, directo por stdio:
 }
 ```
 
-### Hermes Agent
+### OpenClaw y Hermes Agent: que la casa los despierte
 
-`~/.hermes/config.yaml` (según su documentación; sin probar aquí):
+OpenClaw y Hermes tienen cada uno una entrada para que algo externo despierte al
+agente. Este servidor la usa: en el servidor compartido, cada agente puede
+declarar **cómo despertarlo** (`wake`). Ese agente recibe entonces las
+herramientas de vigilancia (`watch_event`, `unwatch_event`, `list_watches`), y
+cuando una vigilancia suya salta, el servidor avisa a su gateway, que arranca al
+agente con un mensaje como:
+
+```
+[home event: sensor.triggered] Front Door: contact opened
+note: Dile al usuario quién ha entrado.
+(event_id=9f2c1a7b-42 accessory_id=06fd00e9… watch_id=w1)
+```
+
+`agents.json`:
+
+```json
+{
+  "agents": [
+    {
+      "name": "openclaw", "tokenEnv": "HB_TOKEN_OPENCLAW", "role": "control",
+      "wake": { "type": "openclaw", "url": "http://127.0.0.1:18789/hooks/wake", "tokenEnv": "OPENCLAW_HOOK_TOKEN", "agentId": "main" }
+    },
+    {
+      "name": "hermes", "tokenEnv": "HB_TOKEN_HERMES", "role": "control",
+      "wake": {
+        "type": "hermes", "url": "http://127.0.0.1:8644/webhooks/casa", "secretEnv": "HERMES_ROUTE_SECRET",
+        "watches": [
+          { "event": "sensor.triggered", "arguments": { "kinds": ["leak", "smoke", "co"] }, "note": "Emergencia: avisa al usuario." }
+        ]
+      }
+    }
+  ]
+}
+```
+
+`watches` dentro de `wake` son vigilancias fijas, activas aunque el agente no
+haya creado ninguna. Los secretos van siempre en variables de entorno; el
+fichero solo dice cómo se llaman. La URL de `wake` la escribes tú, así que puede
+ser local.
+
+**OpenClaw.** Activa su entrada y conecta el servidor:
+
+```bash
+openclaw config set hooks.enabled true
+openclaw config set hooks.token "$OPENCLAW_HOOK_TOKEN"
+openclaw mcp add casa --url http://127.0.0.1:8765/mcp --transport streamable-http \
+  --header "Authorization=Bearer $HB_TOKEN_OPENCLAW"
+openclaw mcp probe
+```
+
+Ojo: `--header` usa `clave=valor`, con signo igual. El servidor llama a
+`POST /hooks/wake` con ese token.
+
+**Hermes Agent.** En `~/.hermes/config.yaml`:
 
 ```yaml
 mcp_servers:
@@ -179,16 +238,31 @@ mcp_servers:
     url: "http://127.0.0.1:8765/mcp"
     headers:
       Authorization: "Bearer ${HB_TOKEN_HERMES}"
+platforms:
+  webhook:
+    enabled: true
+    extra:
+      port: 8644
+      routes:
+        casa:
+          secret: "whsec_…"        # el mismo valor que HERMES_ROUTE_SECRET
+          prompt: "{text}"
+          deliver: log
 ```
 
-### OpenClaw
+Comprueba la conexión con `hermes mcp test casa` y arranca el gateway con
+`hermes gateway run`. El servidor firma cada aviso con el secreto de la ruta
+(firma Standard Webhooks, enviada también con las cabeceras `svix-*` que
+comprueban las versiones de Hermes anteriores a la 0.22). El cuerpo lleva
+`text`, `summary`, `note`, `event`, `event_id`, `accessory_id` y `watch_id`, por
+si prefieres otra plantilla.
 
-Según su documentación (sin probar aquí):
+Hermes 0.22.5 y posteriores tienen además un cliente experimental de MCP Events
+(`events: true`), pero exige una URL pública HTTPS para recibir; para un Hermes
+en tu máquina, la vía de arriba es la directa.
 
-```bash
-openclaw mcp add casa --command node --arg /ruta/a/mcpeventshkhb/dist/cli.js
-openclaw mcp doctor casa --probe
-```
+**Cualquier otro agente** con una entrada HTTP: `"type": "webhook"`, con
+`tokenEnv` (cabecera Bearer), `secretEnv` (firma) o ninguno.
 
 ## Agentes en la nube: ChatGPT y Grok
 
