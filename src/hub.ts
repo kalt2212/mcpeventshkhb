@@ -1,0 +1,261 @@
+import { Attribution, Claims, type Agent, type Claim } from './agents.js';
+import { ERR, EventsError, parseArgs, type Subscription } from './catalog.js';
+import { EventEngine } from './engine.js';
+import { HeldWatches } from './held.js';
+import { EventLog } from './log.js';
+import { matches, refMatches, resolveAccessory } from './match.js';
+import { sanitizeText } from './sanitize.js';
+import type { Accessory, AccessorySource, HomeEvent, Value } from './types.js';
+
+/** Service types that can let someone into the home or disarm it. */
+const PROTECTED_TYPES = new Set(['LockMechanism', 'GarageDoorOpener', 'SecuritySystem', 'Door', 'Window']);
+
+export interface HubOptions {
+  source: AccessorySource;
+  engine?: EventEngine;
+  log?: EventLog;
+  /** Extra accessories (name or id) the owner wants treated like locks. */
+  protectedAccessories?: string[];
+  logger?: (message: string) => void;
+  now?: () => number;
+}
+
+/** How long a held-state watch made by wait_for_event outlives the wait, so the next wait continues it. */
+const HELD_WAIT_LEASE_MS = 5 * 60_000;
+
+export interface WaitResult {
+  event: HomeEvent | null;
+  /** Pass back as `after` so nothing that happens between two waits is missed. */
+  next: string;
+  truncated: boolean;
+}
+
+/** Wires source → engine → log, and is the only thing the MCP layer talks to. One hub is shared by every connected agent. */
+export class Hub {
+  readonly source: AccessorySource;
+  readonly log: EventLog;
+  readonly held: HeldWatches;
+  readonly claims: Claims;
+  private readonly attribution: Attribution;
+  private readonly engine: EventEngine;
+  private readonly protectedRefs: string[];
+  private readonly logger: (message: string) => void;
+  private readonly now: () => number;
+  private lastError?: string;
+  private disconnectedSince?: number;
+
+  constructor(opts: HubOptions) {
+    this.source = opts.source;
+    this.engine = opts.engine ?? new EventEngine();
+    this.log = opts.log ?? new EventLog();
+    this.protectedRefs = opts.protectedAccessories ?? [];
+    this.logger = opts.logger ?? (() => {});
+    this.now = opts.now ?? Date.now;
+    this.claims = new Claims(this.now);
+    this.attribution = new Attribution(10_000, this.now);
+    this.held = new HeldWatches({ list: () => this.source.list(), emit: (e) => this.log.append(e), connected: () => this.source.connected });
+    if (!this.source.connected) this.disconnectedSince = this.now();
+    this.source.on('change', (c) => {
+      this.held.onChange(c);
+      const agent = this.attribution.causedBy(c.accessory.id, c.characteristic, c.value);
+      for (const e of this.engine.process(c)) this.log.append(agent ? { ...e, data: { ...e.data, causedBy: agent } } : e);
+    });
+    this.source.on('status', (s) => {
+      this.lastError = s.error;
+      if (s.connected) this.disconnectedSince = undefined;
+      else this.disconnectedSince ??= this.now();
+    });
+  }
+
+  /** Never throws: an unreachable Homebridge is retried by the source in the background. */
+  async start(): Promise<void> {
+    try {
+      await this.source.start();
+      this.disconnectedSince = undefined;
+    } catch (e) {
+      this.lastError = e instanceof Error ? e.message : String(e);
+      this.disconnectedSince ??= this.now();
+      this.logger(`${this.lastError} Will keep retrying.`);
+    }
+  }
+
+  async stop(): Promise<void> {
+    await this.source.stop();
+  }
+
+  /** Current accessories. Throws a clear error when there is nothing to show because Homebridge is unreachable. */
+  accessories(): Accessory[] {
+    const all = this.source.list();
+    if (all.length === 0 && !this.source.connected) throw this.unreachable();
+    return all;
+  }
+
+  /** A one-line warning to put in front of anything read from the snapshot while Homebridge is down. */
+  staleNotice(): string | undefined {
+    if (this.source.connected) return undefined;
+    const since = this.disconnectedSince !== undefined ? ` since ${new Date(this.disconnectedSince).toISOString()}` : '';
+    return `WARNING: Homebridge has been unreachable${since}. The state shown may be stale and no new events can arrive until it reconnects.`;
+  }
+
+  isProtected(a: Accessory): boolean {
+    return PROTECTED_TYPES.has(a.serviceType) || this.protectedRefs.some((ref) => refMatches(ref, a.id, a.name));
+  }
+
+  /** Entries of the owner's `protected` list that match nothing: probably a typo, which would leave that device unprotected. */
+  unmatchedProtected(): string[] {
+    const all = this.source.list();
+    return this.protectedRefs.filter((ref) => !all.some((a) => refMatches(ref, a.id, a.name)));
+  }
+
+  /**
+   * Validates a subscription an agent asked for and pins it to real things:
+   * a mistyped accessory or room fails here, with the candidates, instead of
+   * silently never firing.
+   */
+  subscription(name: string, args: unknown): Subscription {
+    const sub = parseArgs(name, args);
+    const all = this.source.list();
+    if (all.length === 0) return sub; // Nothing to validate against yet; names are matched as events arrive.
+    if (sub.accessory !== undefined) sub.accessory = resolveAccessory(sub.accessory, all).id;
+    if (sub.room !== undefined) {
+      const rooms = [...new Set(all.flatMap((a) => (a.room ? [a.room] : [])))];
+      const room = sub.room.toLowerCase();
+      if (!rooms.some((r) => r.toLowerCase() === room)) {
+        throw new EventsError(
+          ERR.NotFound,
+          `No room called "${sub.room}". ${rooms.length ? `Rooms: ${rooms.sort().join(', ')}.` : 'No room layout is defined in Homebridge, so filter by accessory instead.'}`,
+          { kind: 'room' },
+        );
+      }
+    }
+    return sub;
+  }
+
+  /**
+   * Changes one characteristic on behalf of an agent. Every change and every
+   * refusal for lack of permission is written to the log, so the owner can
+   * see afterwards which agent did what.
+   */
+  async setAccessory(agent: Agent, ref: string, characteristic: string, value: Value): Promise<Accessory> {
+    const what = `${sanitizeText(characteristic, 40)}=${sanitizeText(String(value), 40)}`;
+    try {
+      const result = await this.change(agent, ref, characteristic, value);
+      this.logger(`audit: agent "${agent.name}" set "${sanitizeText(result.name)}" ${what}`);
+      return result;
+    } catch (e) {
+      if (e instanceof EventsError && e.code === ERR.Forbidden) this.logger(`audit: REFUSED agent "${agent.name}" (${agent.role}) setting "${sanitizeText(ref)}" ${what}`);
+      throw e;
+    }
+  }
+
+  private async change(agent: Agent, ref: string, characteristic: string, value: Value): Promise<Accessory> {
+    if (agent.role === 'read') {
+      throw new EventsError(
+        ERR.Forbidden,
+        agent.account !== undefined
+          ? `Agent "${agent.name}" is read-only on connections that come from the internet or through a proxy, and cannot change accessories. Do not retry: tell the user that only they can allow it, with "cloudControl" for this agent (or --allow-cloud-control).`
+          : `Agent "${agent.name}" is read-only and cannot change accessories. Do not retry: tell the user that only they can change this agent's role.`,
+      );
+    }
+    const accessory = resolveAccessory(ref, this.accessories());
+    const target = accessory.characteristics.find((c) => c.type.toLowerCase() === characteristic.toLowerCase());
+    const writable = accessory.characteristics.filter((c) => c.canWrite).map((c) => c.type);
+    if (!target) {
+      throw new EventsError(ERR.InvalidParams, `"${accessory.name}" has no characteristic "${characteristic}". Writable: ${writable.join(', ') || 'none'}.`);
+    }
+    if (!target.canWrite) {
+      throw new EventsError(ERR.InvalidParams, `${target.type} on "${accessory.name}" is read-only. Writable: ${writable.join(', ') || 'none'}.`);
+    }
+    if (this.isProtected(accessory) && agent.role !== 'security') {
+      throw new EventsError(
+        ERR.Forbidden,
+        `"${accessory.name}" is a protected device (lock, garage door, alarm or owner-protected) and agent "${agent.name}" is not allowed to operate it. Do not retry or look for another way: tell the user that only they can enable this (--allow-security-control, or the "security" role).`,
+      );
+    }
+    let coerced: Value = value;
+    if (target.format === 'bool') {
+      if (value === true || value === 1) coerced = true;
+      else if (value === false || value === 0) coerced = false;
+      else throw new EventsError(ERR.InvalidParams, `${target.type} takes true or false.`);
+    } else if (['float', 'int', 'uint8', 'uint16', 'uint32', 'uint64'].includes(target.format)) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) throw new EventsError(ERR.InvalidParams, `${target.type} takes a number.`);
+      const { minValue: min, maxValue: max } = target;
+      if ((min !== undefined && value < min) || (max !== undefined && value > max)) {
+        throw new EventsError(ERR.InvalidParams, `${target.type} must be between ${min ?? '-∞'} and ${max ?? '∞'}.`);
+      }
+    }
+    if (!this.source.connected) throw this.unreachable();
+    // A write that changes nothing causes nothing, so it must not claim whatever happens next.
+    const norm = (v: Value | undefined) => (typeof v === 'boolean' ? (v ? 1 : 0) : v);
+    const changes = norm(accessory.values[target.type]) !== norm(coerced);
+    // Record before writing: the resulting change can arrive before the write returns.
+    const withdraw = changes ? this.attribution.record(accessory.id, target.type, coerced, agent.name) : undefined;
+    try {
+      return await this.source.set(accessory.id, target.type, coerced);
+    } catch (e) {
+      withdraw?.();
+      throw e;
+    }
+  }
+
+  /**
+   * Resolves with the next matching event, or with `event: null` on timeout or
+   * abort. With `after`, events that happened since that position are
+   * returned first, so an agent that was busy between two waits misses nothing.
+   */
+  waitFor(sub: Subscription, timeoutMs: number, signal?: AbortSignal, after?: string, owner?: string): Promise<WaitResult> {
+    return new Promise((resolve, reject) => {
+      try {
+        // A held state needs its timer running for as long as the caller is interested, which is longer
+        // than one wait: a wait is capped at five minutes and "open for ten" must still be noticed. So the
+        // watch is leased, not held for the call: it lasts for this wait and a while after it, and each
+        // wait renews it. The event it produces is then found through `after` by the following wait.
+        if (sub.name === 'state.held') this.held.touch(sub, timeoutMs + HELD_WAIT_LEASE_MS, owner);
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      let truncated = false;
+      if (after !== undefined) {
+        const backlog = this.log.read(after, { filter: (e) => matches(e, sub), maxEvents: 1 });
+        truncated = backlog.truncated;
+        const first = backlog.events[0];
+        if (first) {
+          resolve({ event: first, next: this.log.cursorFor(first.seq), truncated });
+          return;
+        }
+      }
+      const finish = (e: HomeEvent | null) => {
+        clearTimeout(timer);
+        off();
+        signal?.removeEventListener('abort', onAbort);
+        resolve({ event: e, next: e ? this.log.cursorFor(e.seq) : this.log.cursorNow(), truncated });
+      };
+      const onAbort = () => finish(null);
+      const off = this.log.onAppend((e) => {
+        if (matches(e, sub)) finish(e);
+      });
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      if (signal?.aborted) finish(null);
+      else signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  /** First agent to claim an event owns it. */
+  claim(eventId: string, agent: Agent, note?: string): { won: boolean; claim: Claim; event: HomeEvent } {
+    // Claiming tells every other agent to stand down, so an observer must not be able to do it.
+    if (agent.role === 'read') {
+      throw new EventsError(ERR.Forbidden, `Agent "${agent.name}" is read-only and cannot claim events: a claim tells other agents not to act.`);
+    }
+    const event = this.log.get(eventId);
+    if (!event) {
+      throw new EventsError(ERR.NotFound, `No event "${eventId}" in the last hour. Use the eventId exactly as it arrived, or call recent_events.`, { kind: 'event' });
+    }
+    this.claims.prune((id) => this.log.get(id) !== undefined);
+    return { ...this.claims.claim(eventId, agent.name, note), event };
+  }
+
+  private unreachable(): EventsError {
+    return new EventsError(-32603, `Homebridge is not reachable right now${this.lastError ? `: ${this.lastError}` : '.'} The server keeps retrying; try again shortly.`);
+  }
+}

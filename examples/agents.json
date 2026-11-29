@@ -1,0 +1,63 @@
+{
+  "protected": [
+    "Garage Relay"
+  ],
+  "agents": [
+    {
+      "name": "salon",
+      "tokenEnv": "HB_TOKEN_SALON",
+      "role": "control"
+    },
+    {
+      "name": "guardia",
+      "tokenEnv": "HB_TOKEN_GUARDIA",
+      "role": "security"
+    },
+    {
+      "name": "informes",
+      "tokenEnv": "HB_TOKEN_INFORMES",
+      "role": "read"
+    },
+    {
+      "name": "openclaw",
+      "tokenEnv": "HB_TOKEN_OPENCLAW",
+      "role": "control",
+      "wake": {
+        "type": "openclaw",
+        "url": "http://127.0.0.1:18789/hooks/wake",
+        "tokenEnv": "OPENCLAW_HOOK_TOKEN",
+        "agentId": "main"
+      }
+    },
+    {
+      "name": "hermes",
+      "tokenEnv": "HB_TOKEN_HERMES",
+      "role": "control",
+      "wake": {
+        "type": "hermes",
+        "url": "http://127.0.0.1:8644/webhooks/casa",
+        "secretEnv": "HERMES_ROUTE_SECRET",
+        "watches": [
+          {
+            "event": "sensor.triggered",
+            "arguments": {
+              "kinds": [
+                "leak",
+                "smoke",
+                "co"
+              ]
+            },
+            "note": "Emergencia: avisa al usuario de inmediato."
+          }
+        ]
+      }
+    },
+    {
+      "name": "chatgpt",
+      "tokenEnv": "HB_TOKEN_CHATGPT",
+      "urlTokenEnv": "HB_URL_CHATGPT",
+      "role": "read",
+      "webhookId": "event"
+    }
+  ]
+}

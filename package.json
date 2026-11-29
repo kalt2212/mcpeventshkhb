@@ -1,0 +1,62 @@
+{
+  "name": "homebridge-events-mcp",
+  "version": "0.1.0",
+  "description": "Wakes AI agents (OpenClaw, Hermes, Claude Code, any MCP client) when something happens at home, through Homebridge. MCP Events, watches that survive restarts, multi-agent.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kalt2212/mcpeventshkhb.git"
+  },
+  "homepage": "https://github.com/kalt2212/mcpeventshkhb#readme",
+  "bugs": {
+    "url": "https://github.com/kalt2212/mcpeventshkhb/issues"
+  },
+  "type": "module",
+  "bin": {
+    "homebridge-events-mcp": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "README.es.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:integration": "npm run build && vitest run --config vitest.integration.config.ts"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-events",
+    "homebridge",
+    "homekit",
+    "smart-home",
+    "events",
+    "agents",
+    "openclaw",
+    "hermes",
+    "claude-code",
+    "proactive"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "socket.io-client": "^4.8.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "homebridge": "^2.5.0",
+    "homebridge-config-ui-x": "^5.30.1",
+    "socket.io": "^4.8.4",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

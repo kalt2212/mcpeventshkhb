@@ -1,0 +1,44 @@
+{
+  "protected": [
+    "Garage Relay"
+  ],
+  "numericSteps": {
+    "CurrentTemperature": 0.5,
+    "CurrentRelativeHumidity": 5
+  },
+  "watches": [
+    {
+      "event": "sensor.triggered",
+      "arguments": {
+        "kinds": [
+          "leak",
+          "smoke",
+          "co"
+        ]
+      },
+      "note": "Emergencia: avisa al usuario de inmediato y dile qué sensor ha saltado."
+    },
+    {
+      "event": "state.held",
+      "arguments": {
+        "accessory": "Front Door",
+        "characteristic": "ContactSensorState",
+        "equals": 1,
+        "forSeconds": 600
+      },
+      "note": "La puerta de entrada lleva 10 minutos abierta. Avisa al usuario."
+    },
+    {
+      "event": "sensor.triggered",
+      "arguments": {
+        "accessory": "Front Door",
+        "during": "23:00-07:00"
+      },
+      "note": "La puerta de entrada se ha abierto de noche. Avisa al usuario."
+    },
+    {
+      "event": "security.changed",
+      "note": "Ha cambiado una cerradura, el garaje o la alarma. Resume qué ha pasado."
+    }
+  ]
+}

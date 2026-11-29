@@ -1,0 +1,83 @@
+name: Release
+
+# Publishes the version in package.json:
+#   - a GitHub release vX.Y.Z with the packed tarball, installable with
+#       npm install -g https://github.com/kalt2212/mcpeventshkhb/releases/download/v0.1.0/homebridge-events-mcp-0.1.0.tgz
+#   - the package on npm, if the repository has an NPM_TOKEN secret.
+# Run it by hand from the Actions tab (on main), or by pushing a tag vX.Y.Z that matches the version.
+# A version is released once, from one commit. Running it again on that commit (or on its tag) only does
+# what is still missing, such as the npm publication; it never replaces a tarball that is already out.
+# To release newer code, raise the version in package.json.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - name: Work out the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "The tag $GITHUB_REF_NAME does not match the version in package.json ($tag)." >&2
+            exit 1
+          fi
+          # If this version was already tagged, it was tagged on one commit, and that is the only one it is built from.
+          released="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha 2>/dev/null || true)"
+          if [ -n "$released" ] && [ "$released" != "$GITHUB_SHA" ]; then
+            echo "$tag was already released from commit $released; this run is on $GITHUB_SHA." >&2
+            echo "To finish that release, run this workflow on the tag $tag. To release this code, raise the version in package.json." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:integration
+      - run: npm pack
+      - name: GitHub release with the tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          tarball="$(ls homebridge-events-mcp-*.tgz)"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "$tarball" --generate-notes --target "$GITHUB_SHA"
+          else
+            assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            if grep -qxF "$tarball" <<<"$assets"; then
+              echo "Release $TAG already has $tarball: keeping it."
+            else
+              gh release upload "$TAG" "$tarball"
+            fi
+          fi
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "No NPM_TOKEN secret: skipping the npm publication. The tarball is attached to the GitHub release."
+            exit 0
+          fi
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm."
+            exit 0
+          fi
+          npm publish --provenance --access public
