@@ -5,7 +5,9 @@ name: Release
 #       npm install -g https://github.com/kalt2212/mcpeventshkhb/releases/download/v0.1.0/homebridge-events-mcp-0.1.0.tgz
 #   - the package on npm, if the repository has an NPM_TOKEN secret.
 # Run it by hand from the Actions tab (on main), or by pushing a tag vX.Y.Z that matches the version.
-# Running it again for the same version is safe: what already exists is kept and the rest is done.
+# A version is released once, from one commit. Running it again on that commit (or on its tag) only does
+# what is still missing, such as the npm publication; it never replaces a tarball that is already out.
+# To release newer code, raise the version in package.json.
 on:
   workflow_dispatch:
   push:
@@ -27,10 +29,19 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Work out the version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(node -p "require('./package.json').version")"
           if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
             echo "The tag $GITHUB_REF_NAME does not match the version in package.json ($tag)." >&2
+            exit 1
+          fi
+          # If this version was already tagged, it was tagged on one commit, and that is the only one it is built from.
+          released="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha 2>/dev/null || true)"
+          if [ -n "$released" ] && [ "$released" != "$GITHUB_SHA" ]; then
+            echo "$tag was already released from commit $released; this run is on $GITHUB_SHA." >&2
+            echo "To finish that release, run this workflow on the tag $tag. To release this code, raise the version in package.json." >&2
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -44,11 +55,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists: updating its tarball."
-            gh release upload "$TAG" homebridge-events-mcp-*.tgz --clobber
+          tarball="$(ls homebridge-events-mcp-*.tgz)"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" "$tarball" --generate-notes --target "$GITHUB_SHA"
           else
-            gh release create "$TAG" homebridge-events-mcp-*.tgz --generate-notes --target "$GITHUB_SHA"
+            assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            if grep -qxF "$tarball" <<<"$assets"; then
+              echo "Release $TAG already has $tarball: keeping it."
+            else
+              gh release upload "$TAG" "$tarball"
+            fi
           fi
       - name: Publish to npm
         env:

@@ -137,6 +137,17 @@ describe('init', () => {
     expect(unit).toContain(`ReadWritePaths="${spaced}"`);
   });
 
+  it('keeps a "$" in a path as it is in the service, where systemd would expand it on the command line', () => {
+    const odd = path.join(path.dirname(dir), 'home ${MISSING} 100%');
+    init(['--dir', odd, '--for', 'openclaw'], { env: { HOMEBRIDGE_PASSWORD: 'pw' }, homedir: '/home/pi', cliPath: '/opt/$apps/cli.js', nodePath: '/usr/bin/node', user: 'pi' });
+    const unit = readFileSync(path.join(odd, 'homebridge-events-mcp.service'), 'utf8');
+    // On the command line a literal "$" is written "$$", and "%" is written "%%".
+    const onCommandLine = odd.replace('${MISSING}', () => '$${MISSING}').replace('100%', '100%%');
+    expect(unit).toContain(`ExecStart=/usr/bin/node "/opt/$$apps/cli.js" --http --env-file "${onCommandLine}/server.env" --config "${onCommandLine}/agents.json" --state "${onCommandLine}/state.json"`);
+    // A path setting expands "%" only.
+    expect(unit).toContain(`ReadWritePaths="${odd.replace('100%', '100%%')}"`);
+  });
+
   it('writes a password with shell characters so that every reader gets the same value', () => {
     for (const password of ['$HOME and `id`', 'it\'s "quoted" $x', 'a\\b #c']) {
       rmSync(dir, { recursive: true, force: true });

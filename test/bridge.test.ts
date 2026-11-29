@@ -9,7 +9,7 @@ describe('redact', () => {
   });
 });
 
-import { createServer } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { afterEach, beforeEach } from 'vitest';
 import type { Agent } from '../src/agents.js';
 import { RemoteHome } from '../src/bridge.js';
@@ -101,4 +101,47 @@ describe('a watch made through the bridge', () => {
     expect(lost[0]).toMatch(/rejected this agent's token/);
     stop();
   }, 30_000);
+
+  it('can be closed while it is still connecting, and connects again the next time it is needed', async () => {
+    const first = remote.listTools();
+    remote.close();
+    await expect(first).rejects.toThrow(/not reachable/);
+    expect((await remote.listTools()).length).toBeGreaterThan(0);
+    remote.close();
+  });
+});
+
+describe('closing the bridge while the shared server has not answered yet', () => {
+  it('gives up that connection at once, instead of waiting for the server to speak', async () => {
+    // Accepts every connection, reads the request and never says anything: what a hung server looks like.
+    const sockets = new Set<Socket>();
+    let requests = 0;
+    const silent = createServer((socket) => {
+      sockets.add(socket);
+      socket.on('data', () => requests++);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('error', () => {});
+    });
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+    const remote = new RemoteHome({ url: `http://127.0.0.1:${(silent.address() as { port: number }).port}/mcp`, token: TOKEN, version: '0' });
+    try {
+      let outcome: unknown;
+      remote.listTools().then(
+        () => (outcome = 'answered'),
+        (e: unknown) => (outcome = e),
+      );
+      await until(() => requests === 1);
+      remote.close();
+      // Whoever was waiting is told now, not when the request would have timed out a minute later.
+      await until(() => outcome !== undefined, 2000);
+      expect((outcome as Error).message).toMatch(/not reachable/);
+      // Closing is not final: the next call connects again.
+      void remote.listTools().catch(() => {});
+      await until(() => requests === 2);
+      remote.close();
+    } finally {
+      for (const s of sockets) s.destroy();
+      silent.close();
+    }
+  });
 });

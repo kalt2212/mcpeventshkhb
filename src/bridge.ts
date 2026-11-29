@@ -52,6 +52,8 @@ function unreachable(url: string): EventsError {
 export class RemoteHome {
   private client?: Client;
   private connecting?: Promise<Client>;
+  /** Gives up the connection for tool calls while it is still being opened. */
+  private abandonOpening?: () => void;
   private readonly log: (message: string) => void;
   private readonly reconnectMs: [number, number];
   private readonly heartbeatMs: number;
@@ -63,11 +65,13 @@ export class RemoteHome {
     this.heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
   }
 
-  private async open(): Promise<Client> {
+  /** Opens a connection. `onStart` receives a way to give it up before the server has answered. */
+  private async open(onStart?: (abandon: () => void) => void): Promise<Client> {
     const client = new Client({ name: 'homebridge-events-bridge', version: this.opts.version });
     const transport = new StreamableHTTPClientTransport(new URL(this.opts.url), {
       requestInit: { headers: { authorization: `Bearer ${this.opts.token}` } },
     });
+    onStart?.(() => void transport.close().catch(() => {}));
     try {
       await client.connect(transport);
     } catch (e) {
@@ -85,8 +89,18 @@ export class RemoteHome {
   /** The long-lived connection used for tool calls; reopened on demand after a failure. */
   private async main(): Promise<Client> {
     if (this.client) return this.client;
-    this.connecting ??= this.open()
+    if (this.connecting) return this.connecting;
+    let abandoned = false;
+    let abandon: (() => void) | undefined;
+    const opening: Promise<Client> = this.open((stop) => {
+      abandon = stop;
+    })
       .then((client) => {
+        if (abandoned) {
+          // close() was called while this was opening: nobody is waiting for it any more.
+          void client.close().catch(() => {});
+          throw unreachable(this.opts.url);
+        }
         client.onclose = () => {
           if (this.client === client) this.client = undefined;
         };
@@ -95,9 +109,17 @@ export class RemoteHome {
         return client;
       })
       .finally(() => {
-        this.connecting = undefined;
+        if (this.connecting === opening) {
+          this.connecting = undefined;
+          this.abandonOpening = undefined;
+        }
       });
-    return this.connecting;
+    this.connecting = opening;
+    this.abandonOpening = () => {
+      abandoned = true;
+      abandon?.();
+    };
+    return opening;
   }
 
   private drop(): void {
@@ -110,8 +132,11 @@ export class RemoteHome {
     await this.main();
   }
 
-  /** Closes the connection used for tool calls. It is reopened on demand. */
+  /** Closes the connection used for tool calls, also one that is still being opened. It is reopened on demand. */
   close(): void {
+    this.abandonOpening?.();
+    this.abandonOpening = undefined;
+    this.connecting = undefined;
     this.drop();
   }
 

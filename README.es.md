@@ -836,8 +836,11 @@ docker build -t homebridge-events-mcp .
 Publicar una versión: sube una etiqueta `vX.Y.Z` que coincida con `version` en
 `package.json`, o lanza el flujo `Release` a mano desde la pestaña Actions. Pasa
 todas las pruebas, crea la versión en GitHub con el tarball y, si el
-repositorio tiene el secreto `NPM_TOKEN`, la publica en npm. Repetirlo para la
-misma versión no rompe nada.
+repositorio tiene el secreto `NPM_TOKEN`, la publica en npm. Una versión se
+publica una sola vez: repetir el flujo sobre el mismo commit (o sobre su
+etiqueta) solo hace lo que falte, por ejemplo la publicación en npm tras añadir
+el secreto, y nunca sustituye un tarball ya publicado. Para publicar código
+nuevo, sube `version`.
 
 El plugin de pruebas está en `test/fixtures/homebridge-events-testkit`. El
 diseño y el plan están en `docs/superpowers/`.

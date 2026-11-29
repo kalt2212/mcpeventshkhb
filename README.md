@@ -203,7 +203,7 @@ Version 0.1, experimental. It builds on two things that can still change: MCP
 Events (SEP-3415, beta) and Claude Code channels (research preview).
 
 Tested end to end against a real Homebridge 2.5 with simulated accessories:
-341 unit tests and 39 integration tests, including a Homebridge restart, three
+346 unit tests and 39 integration tests, including a Homebridge restart, three
 agents with different roles, the packed package installed without development
 dependencies, and the path a new user follows (init, doctor, a watch, a server
 restart, the watch still waking the agent). Not yet run in a real home, and not
@@ -223,7 +223,11 @@ npm run typecheck
 ```
 
 Releases: run the `Release` workflow from the Actions tab, or push a tag
-`vX.Y.Z` matching `version` in `package.json`.
+`vX.Y.Z` matching `version` in `package.json`. It publishes a GitHub release
+with the tarball, and the package on npm if the repository has an `NPM_TOKEN`
+secret. A version is released once: running the workflow again on the same
+commit (or on its tag) only does what is missing, for example the npm
+publication after adding the secret.
 
 ## License
 

@@ -61,7 +61,8 @@ export class HomebridgeSource implements AccessorySource {
   private readonly emitter = new EventEmitter();
   private readonly pollFallbackMs: number;
   private readonly changeWinsMs: number;
-  private reconcile?: ReturnType<typeof setTimeout>;
+  /** A pending second look over REST, after something the socket said was not taken at its word. */
+  private reread?: ReturnType<typeof setTimeout>;
   private readonly log: (message: string) => void;
   private token = '';
   private snapshot = new Map<string, Accessory>();
@@ -109,8 +110,6 @@ export class HomebridgeSource implements AccessorySource {
     this.stopped = true;
     if (this.retry) clearTimeout(this.retry);
     this.retry = undefined;
-    if (this.reconcile) clearTimeout(this.reconcile);
-    this.reconcile = undefined;
     this.closeSocket();
     this.setStatus({ connected: false });
   }
@@ -264,7 +263,7 @@ export class HomebridgeSource implements AccessorySource {
     const trust = setTimeout(() => {
       if (fresh || this.socket !== socket) return;
       fresh = true;
-      void this.refresh().catch(() => {});
+      this.rereadAfter(0);
     }, this.opts.trustAfterMs ?? 10_000);
     trust.unref?.();
     socket.on('connect', () => socket.emit('get-accessories'));
@@ -284,7 +283,30 @@ export class HomebridgeSource implements AccessorySource {
     socket.on('connect_error', (e) => lost(e.message));
   }
 
+  /**
+   * Reads the state again over REST after `delayMs`. Only a read that succeeds settles what was in doubt,
+   * so a failed one is tried again, for as long as the connection that raised the doubt lasts: once that
+   * one is lost or replaced, everything is read again anyway.
+   */
+  private rereadAfter(delayMs: number): void {
+    if (this.reread || this.stopped) return;
+    const socket = this.socket;
+    const attempt = () => {
+      this.reread = undefined;
+      if (this.stopped || this.socket !== socket || !this.status.connected) return;
+      this.refresh().catch(() => {
+        if (this.stopped || this.socket !== socket || this.reread) return;
+        this.reread = setTimeout(attempt, this.pollFallbackMs);
+        this.reread.unref?.();
+      });
+    };
+    this.reread = setTimeout(attempt, delayMs);
+    this.reread.unref?.();
+  }
+
   private closeSocket(): void {
+    if (this.reread) clearTimeout(this.reread);
+    this.reread = undefined;
     const socket = this.socket;
     this.socket = undefined;
     if (socket) {
@@ -358,13 +380,7 @@ export class HomebridgeSource implements AccessorySource {
     // The list was not believed where it contradicted a change just reported. Usually it was simply read
     // before that change; but it could be the newer of the two. Nothing in what the UI sends tells which,
     // so once the change is no longer "just reported" the state is read again and whatever it says stands.
-    if (disputed && !this.reconcile && !this.stopped) {
-      this.reconcile = setTimeout(() => {
-        this.reconcile = undefined;
-        if (!this.stopped && this.status.connected) void this.refresh().catch(() => {});
-      }, this.changeWinsMs + 100);
-      this.reconcile.unref?.();
-    }
+    if (disputed) this.rereadAfter(this.changeWinsMs + 100);
   }
 
   private toAccessory(service: UiService): Accessory {

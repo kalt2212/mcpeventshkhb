@@ -55,6 +55,8 @@ const sd = (v: string) => {
   const escaped = v.replace(/%/g, '%%');
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? escaped : `"${escaped.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 };
+/** The same for a command line (ExecStart), where systemd would also expand `$NAME` and `${NAME}`: a literal `$` is doubled. */
+const sdExec = (v: string) => sd(v).replace(/\$/g, '$$$$');
 
 const SAFETY_WATCH = {
   event: 'sensor.triggered',
@@ -184,7 +186,7 @@ After=network-online.target homebridge.service
 Wants=network-online.target
 
 [Service]
-ExecStart=${sd(deps.nodePath)} ${sd(deps.cliPath)} ${serverArgs.map(sd).join(' ')}
+ExecStart=${sdExec(deps.nodePath)} ${sdExec(deps.cliPath)} ${serverArgs.map(sdExec).join(' ')}
 User=${deps.user}
 Restart=always
 RestartSec=5

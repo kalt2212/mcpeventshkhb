@@ -17,7 +17,7 @@ describe('HomebridgeSource over the UI socket', () => {
   let source: HomebridgeSource;
   let changes: string[];
 
-  const start = async (home: UiService[], opts: { marker?: string | null; trustAfterMs?: number; changeWinsMs?: number } = {}) => {
+  const start = async (home: UiService[], opts: { marker?: string | null; trustAfterMs?: number; changeWinsMs?: number; pollFallbackMs?: number } = {}) => {
     ui = await fakeUi(home, opts);
     source = new HomebridgeSource({
       url: ui.url,
@@ -25,6 +25,7 @@ describe('HomebridgeSource over the UI socket', () => {
       password: 'p',
       ...(opts.trustAfterMs !== undefined ? { trustAfterMs: opts.trustAfterMs } : {}),
       ...(opts.changeWinsMs !== undefined ? { changeWinsMs: opts.changeWinsMs } : {}),
+      ...(opts.pollFallbackMs !== undefined ? { pollFallbackMs: opts.pollFallbackMs } : {}),
     });
     changes = [];
     source.on('change', (c) => changes.push(`${c.accessory.name}.${c.characteristic} ${c.previous}->${c.value}`));
@@ -152,6 +153,21 @@ describe('HomebridgeSource over the UI socket', () => {
     expect(state('Front Door')).toBe(1);
   });
 
+  it('keeps looking until it can settle such a disagreement when Homebridge does not answer the first time', async () => {
+    await start([door(0), lamp(0)], { changeWinsMs: 200, pollFallbackMs: 100 });
+    ui.fresh([door(0), lamp(0)]);
+    await sleep(50);
+    ui.changed([door(1)]);
+    await sleep(30);
+    ui.state.services = [door(0), lamp(0)]; // the door closed again, and only the list says so
+    ui.fresh([door(0), lamp(0)]);
+    ui.state.failRest = 2; // Homebridge is busy when the second look is due
+    await sleep(350);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
+    await sleep(500);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1', 'Front Door.ContactSensorState 1->0']);
+  });
+
   it('still takes a full list as the truth for everything that did not just change', async () => {
     await start([door(0), lamp(0), garage(1)]);
     ui.fresh([door(0), lamp(0), garage(1)]);
@@ -196,6 +212,19 @@ describe('HomebridgeSource over the UI socket', () => {
     expect(changes).toEqual([]);
     // Nothing else arrives. Once the wait is over, it looks for itself.
     await sleep(400);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
+    expect(state('Front Door')).toBe(1);
+  });
+
+  it('with a UI that never announces anything, keeps trying to catch up when Homebridge does not answer the first time', async () => {
+    await start([door(0), lamp(0)], { marker: null, trustAfterMs: 200, pollFallbackMs: 100 });
+    ui.state.services = [door(1), lamp(0)];
+    ui.fresh([door(1), lamp(0)]); // unannounced: taken for the cache
+    ui.state.failRest = 2; // Homebridge is busy when the wait is over
+    await sleep(280);
+    expect(changes).toEqual([]);
+    // The door sends nothing more. The state is read again until it can be.
+    await sleep(500);
     expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
     expect(state('Front Door')).toBe(1);
   });

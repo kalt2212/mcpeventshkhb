@@ -28,7 +28,8 @@ const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
  */
 export async function fakeUi(initial: UiService[], opts: { marker?: string | null } = {}) {
   const marker = opts.marker === undefined ? 'hap-accessories-ready-for-control' : opts.marker;
-  const state = { services: clone(initial), restCalls: 0, clients: [] as Socket[], gets: 0 };
+  /** `failRest`: how many of the next reads of the accessory list answer 503, as a busy Homebridge does. */
+  const state = { services: clone(initial), restCalls: 0, failRest: 0, clients: [] as Socket[], gets: 0 };
   const http = createServer((req, res) => {
     const json = (code: number, body: unknown) => {
       res.writeHead(code, { 'content-type': 'application/json' });
@@ -38,6 +39,10 @@ export async function fakeUi(initial: UiService[], opts: { marker?: string | nul
     if (req.url === '/api/accessories/layout') return json(200, []);
     if (req.url === '/api/accessories') {
       state.restCalls++;
+      if (state.failRest > 0) {
+        state.failRest--;
+        return json(503, { message: 'Service Unavailable' });
+      }
       return json(200, state.services);
     }
     json(404, {});
