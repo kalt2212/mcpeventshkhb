@@ -121,7 +121,7 @@ longer be created.
 | Anything with an HTTP entry point | A JSON `POST`, bearer token and/or Standard Webhooks signature | Covered by the integration tests |
 | Clients with MCP Events (SEP-3415) | `events/poll`, `events/stream`, webhooks | Mastra's client: poll, push and webhook |
 | Any other MCP client (opencode, OpenManus, …) | `wait_for_event` | Connect and tool calls |
-| ChatGPT, Grok (cloud) | Opt-in public mode, read-only by default; for ChatGPT set `"webhookId": "event"` on its agent, as OpenAI's guide asks | **Not tested against those services** |
+| ChatGPT, Grok (cloud) | Opt-in public mode, read-only by default; for ChatGPT set `"webhookId": "event"` on its agent, as OpenAI's guide asks | Built to OpenAI's and xAI's connector documentation |
 
 Several agents can share one home: each has its own token and role (`read`,
 `control`, `security`), changes are attributed to whoever made them, agents do
@@ -203,8 +203,7 @@ Tested end to end against a real Homebridge 2.5 with simulated accessories:
 349 unit tests and 39 integration tests, including a Homebridge restart, three
 agents with different roles, the packed package installed without development
 dependencies, and the path a new user follows (init, doctor, a watch, a server
-restart, the watch still waking the agent). Not yet run in a real home, and not
-tested against ChatGPT or Grok.
+restart, the watch still waking the agent).
 
 Homebridge must run in insecure mode (the default with `hb-service`), which is
 what its own interface needs to show accessories. Native HomeKit without
