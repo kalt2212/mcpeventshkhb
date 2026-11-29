@@ -17,9 +17,15 @@ describe('HomebridgeSource over the UI socket', () => {
   let source: HomebridgeSource;
   let changes: string[];
 
-  const start = async (home: UiService[], opts: { marker?: string | null; trustAfterMs?: number } = {}) => {
+  const start = async (home: UiService[], opts: { marker?: string | null; trustAfterMs?: number; changeWinsMs?: number } = {}) => {
     ui = await fakeUi(home, opts);
-    source = new HomebridgeSource({ url: ui.url, username: 'u', password: 'p', ...(opts.trustAfterMs !== undefined ? { trustAfterMs: opts.trustAfterMs } : {}) });
+    source = new HomebridgeSource({
+      url: ui.url,
+      username: 'u',
+      password: 'p',
+      ...(opts.trustAfterMs !== undefined ? { trustAfterMs: opts.trustAfterMs } : {}),
+      ...(opts.changeWinsMs !== undefined ? { changeWinsMs: opts.changeWinsMs } : {}),
+    });
     changes = [];
     source.on('change', (c) => changes.push(`${c.accessory.name}.${c.characteristic} ${c.previous}->${c.value}`));
     await source.start();
@@ -110,6 +116,38 @@ describe('HomebridgeSource over the UI socket', () => {
     // ...and only then does the list it had read get sent.
     ui.fresh(readEarlier);
     await sleep(150);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
+    expect(state('Front Door')).toBe(1);
+  });
+
+  it('when a full list disagrees with a change that just arrived, looks again a moment later and settles it', async () => {
+    // Case 1: the list really was newer (the door closed again and that change never arrived on its own).
+    await start([door(0), lamp(0)], { changeWinsMs: 300 });
+    ui.fresh([door(0), lamp(0)]);
+    await sleep(50);
+    ui.changed([door(1)]);
+    await sleep(30);
+    ui.state.services = [door(0), lamp(0)]; // what Homebridge really says now
+    ui.fresh([door(0), lamp(0)]);
+    await sleep(100);
+    // Not believed at once...
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
+    // ...but settled as soon as the doubt can be resolved.
+    await sleep(600);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1', 'Front Door.ContactSensorState 1->0']);
+    expect(state('Front Door')).toBe(0);
+    await source.stop();
+    await ui.close();
+
+    // Case 2: the list was the stale one. Looking again confirms the change and reports nothing more.
+    await start([door(0), lamp(0)], { changeWinsMs: 300 });
+    ui.fresh([door(0), lamp(0)]);
+    await sleep(50);
+    ui.state.services = [door(1), lamp(0)];
+    ui.changed([door(1)]);
+    await sleep(30);
+    ui.fresh([door(0), lamp(0)]);
+    await sleep(700);
     expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
     expect(state('Front Door')).toBe(1);
   });

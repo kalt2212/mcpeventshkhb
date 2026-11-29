@@ -46,6 +46,8 @@ export interface HomebridgeSourceOptions {
   pollFallbackMs?: number;
   /** How long to wait for the UI to announce a freshly read list before trusting what it sends anyway. */
   trustAfterMs?: number;
+  /** For how long a change reported on its own prevails over a full list that disagrees with it. */
+  changeWinsMs?: number;
   log?: (message: string) => void;
 }
 
@@ -58,6 +60,8 @@ export class HomebridgeSource implements AccessorySource {
   private readonly base: string;
   private readonly emitter = new EventEmitter();
   private readonly pollFallbackMs: number;
+  private readonly changeWinsMs: number;
+  private reconcile?: ReturnType<typeof setTimeout>;
   private readonly log: (message: string) => void;
   private token = '';
   private snapshot = new Map<string, Accessory>();
@@ -75,6 +79,7 @@ export class HomebridgeSource implements AccessorySource {
   constructor(private readonly opts: HomebridgeSourceOptions) {
     this.base = opts.url.replace(/\/+$/, '');
     this.pollFallbackMs = opts.pollFallbackMs ?? 5000;
+    this.changeWinsMs = opts.changeWinsMs ?? CHANGE_WINS_MS;
     this.log = opts.log ?? (() => {});
   }
 
@@ -104,6 +109,8 @@ export class HomebridgeSource implements AccessorySource {
     this.stopped = true;
     if (this.retry) clearTimeout(this.retry);
     this.retry = undefined;
+    if (this.reconcile) clearTimeout(this.reconcile);
+    this.reconcile = undefined;
     this.closeSocket();
     this.setStatus({ connected: false });
   }
@@ -319,8 +326,9 @@ export class HomebridgeSource implements AccessorySource {
   private apply(services: UiService[], full = false): void {
     const at = Date.now();
     if (this.changedAt.size > 500) {
-      for (const [key, when] of this.changedAt) if (at - when > CHANGE_WINS_MS) this.changedAt.delete(key);
+      for (const [key, when] of this.changedAt) if (at - when > this.changeWinsMs) this.changedAt.delete(key);
     }
+    let disputed = false;
     for (const service of services) {
       // Ids are echoed to agents as they are, so anything that is not a plain identifier is left out.
       if (!service || typeof service.uniqueId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(service.uniqueId) || HOUSEKEEPING.has(service.type)) continue;
@@ -330,7 +338,8 @@ export class HomebridgeSource implements AccessorySource {
         for (const characteristic of Object.keys(next.values)) {
           const before = previous.values[characteristic];
           const changed = this.changedAt.get(`${next.id}\u0000${characteristic}`);
-          if (before === undefined || before === next.values[characteristic] || changed === undefined || at - changed > CHANGE_WINS_MS) continue;
+          if (before === undefined || before === next.values[characteristic] || changed === undefined || at - changed > this.changeWinsMs) continue;
+          disputed = true;
           next.values[characteristic] = before;
           const detail = next.characteristics.find((c) => c.type === characteristic);
           if (detail) detail.value = before;
@@ -345,6 +354,16 @@ export class HomebridgeSource implements AccessorySource {
         if (!full) this.changedAt.set(`${next.id}\u0000${characteristic}`, at);
         this.emitter.emit('change', { accessory: next, characteristic, previous: before, value, at } satisfies RawChange);
       }
+    }
+    // The list was not believed where it contradicted a change just reported. Usually it was simply read
+    // before that change; but it could be the newer of the two. Nothing in what the UI sends tells which,
+    // so once the change is no longer "just reported" the state is read again and whatever it says stands.
+    if (disputed && !this.reconcile && !this.stopped) {
+      this.reconcile = setTimeout(() => {
+        this.reconcile = undefined;
+        if (!this.stopped && this.status.connected) void this.refresh().catch(() => {});
+      }, this.changeWinsMs + 100);
+      this.reconcile.unref?.();
     }
   }
 
