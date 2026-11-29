@@ -14,6 +14,12 @@ export interface Config {
   bridge?: { url: string; token: string };
   /** Who a direct stdio connection is. */
   agent: Agent;
+  /**
+   * Whether a stdio connection acts as a Claude Code channel and offers the
+   * watch tools. Other hosts ignore channel messages, so for them a watch
+   * would never wake anyone.
+   */
+  channel: boolean;
   protectedAccessories: string[];
   numericSteps: Record<string, number>;
   watches: WatchInput[];
@@ -41,7 +47,11 @@ Environment:
 
 Options:
   --config <file>            JSON file with "watches", "protected", "numericSteps" and "agents"
+  --env-file <file>          read KEY=VALUE settings from a file, for hosts that cannot set
+                             environment variables for the server they launch
   --agent <name>             name of the agent on a direct stdio connection (default "local")
+  --no-channel               stdio only: do not offer the watch tools. Use it with hosts other than
+                             Claude Code, which would never deliver a channel message
   --allow-security-control   let the agent operate locks, garage doors and alarms
                              (with "agents" in the config file, use the "security" role instead)
   --http                     serve MCP over HTTP to several agents
@@ -70,13 +80,27 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /** Reads settings from flags, environment and the optional config file. Throws ConfigError with a message meant for the terminal. */
-export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (path: string) => string = (p) => readFileSync(p, 'utf8')): Config {
+export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFile: (path: string) => string = (p) => readFileSync(p, 'utf8')): Config {
+  // An env file fills in what the real environment does not set.
+  let env: NodeJS.ProcessEnv = processEnv;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== '--env-file') continue;
+    const file = argv[i + 1] ?? fail('--env-file needs a value.');
+    let text: string;
+    try {
+      text = readFile(file);
+    } catch (e) {
+      fail(`Could not read env file ${file}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    env = { ...parseEnvFile(text), ...env };
+  }
   let configPath: string | undefined;
   let http = false;
   let host = '127.0.0.1';
   let port = 8765;
   let allowSecurityControl = false;
   let agentName = 'local';
+  let channel = true;
   let connect: string | undefined;
   const publicHosts: string[] = [];
   let allowCloudControl = false;
@@ -85,6 +109,8 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
     const flag = argv[i]!;
     const value = () => argv[++i] ?? fail(`${flag} needs a value.`);
     if (flag === '--config') configPath = value();
+    else if (flag === '--env-file') value();
+    else if (flag === '--no-channel') channel = false;
     else if (flag === '--http') http = true;
     else if (flag === '--host') host = value();
     else if (flag === '--port') {
@@ -115,7 +141,7 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
   if (connect) {
     if (http) fail('--connect and --http cannot be combined: a bridge is a client of a shared server.');
     if (!token) fail(`--connect needs HOMEBRIDGE_EVENTS_TOKEN: the token the shared server gave this agent.`);
-    const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, protectedAccessories: [], numericSteps: {}, watches: [] };
+    const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [] };
     if (configPath) readConfigFile(configPath, readFile, config, env, false);
     return config;
   }
@@ -126,12 +152,13 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
   const username = need('HOMEBRIDGE_USERNAME');
   const password = env.HOMEBRIDGE_PASSWORD || fail(`HOMEBRIDGE_PASSWORD is not set.\n\n${USAGE}`);
 
-  const config: Config = { url, username, password, agent: { name: agentName, role }, protectedAccessories: [], numericSteps: {}, watches: [] };
+  const config: Config = { url, username, password, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [] };
   if (publicHosts.length && !http) fail('--public-host only applies to the shared server; add --http.');
   if (allowCloudControl && !publicHosts.length) fail('--allow-cloud-control only applies together with --public-host.');
   if (http) config.http = { host, port, agents: new Map(), urlTokens: new Map(), publicHosts, wake: new Map() };
   if (configPath) readConfigFile(configPath, readFile, config, env, http);
 
+  if (!channel && config.watches.length) fail('"watches" need the channel: remove --no-channel, or remove them from the config file.');
   if (config.http && config.http.agents.size === 0) {
     if (!token || token.length < 16) {
       fail(`--http needs HOMEBRIDGE_EVENTS_TOKEN set to ${tokenHelp}, or an "agents" list in the config file.`);
@@ -267,4 +294,18 @@ function parseWake(raw: unknown, where: string, env: NodeJS.ProcessEnv, configPa
     return { target: { type, url, secret }, watches: fixed };
   }
   return { target: { type: 'webhook', url, ...(token ? { token } : {}), ...(secret ? { secret } : {}) }, watches: fixed };
+}
+
+/** KEY=VALUE lines; `#` comments, blank lines and an optional `export ` prefix are allowed, and values may be quoted. */
+function parseEnvFile(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m) continue;
+    let value = m[2]!;
+    const quoted = /^(['"])(.*)\1$/.exec(value);
+    if (quoted) value = quoted[2]!;
+    out[m[1]!] = value;
+  }
+  return out;
 }

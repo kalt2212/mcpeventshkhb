@@ -187,5 +187,10 @@ recibe las herramientas de vigilancia por HTTP. La URL del destino la escribe el
 dueño, así que es de confianza y puede ser local; no pasa por la protección SSRF
 de los webhooks que piden los suscriptores.
 
+Comprobado después: el código actual de Hermes (2026.9.24) conecta, admite el
+aviso y arranca la ejecución; mira primero las cabeceras `svix-*` y solo si no
+están las `webhook-*`, así que enviar ambas es compatible con las dos épocas.
+OpenManus conecta con su propio cliente MCP por stdio usando `--env-file`.
+
 No verificado: lo que hace el modelo tras despertar (no hay clave de modelo en
-el entorno de pruebas); Hermes ≥ 0.22 con las cabeceras `webhook-*`.
+el entorno de pruebas).

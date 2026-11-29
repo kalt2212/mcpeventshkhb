@@ -137,11 +137,11 @@ async function main(): Promise<void> {
   }
 
   const servers = new Set<McpServer | Server>();
-  const channel = new ChannelBridge({ subscribe: hubSubscribe(hub), send: channelSender(servers) });
-  configWatches(channel, config.watches, (retry) => source.on('status', (s) => s.connected && retry()));
+  const channel = config.channel ? new ChannelBridge({ subscribe: hubSubscribe(hub), send: channelSender(servers) }) : undefined;
+  if (channel) configWatches(channel, config.watches, (retry) => source.on('status', (s) => s.connected && retry()));
   serveStdio(
     () => {
-      const mcp = buildServer(hub, { version: version(), agent: config.agent, channel });
+      const mcp = buildServer(hub, { version: version(), agent: config.agent, ...(channel ? { channel } : {}) });
       servers.add(mcp);
       return mcp;
     },

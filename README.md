@@ -120,7 +120,8 @@ Tres familias, con una diferencia que importa: **dónde corre el agente**.
 | Claude Code | Tu máquina | stdio o puente, con canal | Protocolo probado; sesión real sin probar |
 | **opencode** | Tu máquina | stdio o HTTP con cabecera | **Probado**: opencode 1.19.6 conecta por ambos |
 | **OpenClaw** | Tu máquina | stdio o HTTP con cabecera; despertar por su gateway | **Probado** con OpenClaw 2026.9.2: conexión y despertar |
-| **Hermes Agent** | Tu máquina | stdio o HTTP con cabecera; despertar por su webhook | **Probado** con Hermes 0.19.0: conexión y despertar |
+| **Hermes Agent** | Tu máquina | stdio o HTTP con cabecera; despertar por su webhook | **Probado** con Hermes 0.19.0 y con el código actual (2026.9.24): conexión y despertar |
+| **OpenManus** | Tu máquina | stdio (`--env-file`) | **Probado** con su propio cliente MCP: conexión y una llamada real. No tiene entrada para despertarlo: usa `wait_for_event` |
 | Grok (grok.com y API de xAI) | Nube | URL pública con el token en la ruta | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra Grok real** |
 | ChatGPT | Nube | URL pública con el token en la ruta; eventos por webhook | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra ChatGPT real** |
 
@@ -263,6 +264,47 @@ en tu máquina, la vía de arriba es la directa.
 
 **Cualquier otro agente** con una entrada HTTP: `"type": "webhook"`, con
 `tokenEnv` (cabecera Bearer), `secretEnv` (firma) o ninguno.
+
+### OpenManus
+
+OpenManus solo lanza servidores stdio con comando y argumentos, sin variables de
+entorno, así que la configuración va en un fichero con `--env-file`.
+`config/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "casa": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["/ruta/a/mcpeventshkhb/dist/cli.js", "--no-channel", "--env-file", "/ruta/a/casa.env"]
+    }
+  }
+}
+```
+
+`casa.env`:
+
+```
+HOMEBRIDGE_URL=http://192.168.1.10:8581
+HOMEBRIDGE_USERNAME=admin
+HOMEBRIDGE_PASSWORD=…
+```
+
+Para compartir la casa con otros agentes, usa el puente en vez de la conexión
+directa: `"args": [".../dist/cli.js", "--connect", "http://127.0.0.1:8765/mcp", "--env-file", "/ruta/a/casa.env"]`,
+con `HOMEBRIDGE_EVENTS_TOKEN` en ese fichero.
+
+### `--env-file` y `--no-channel`
+
+- `--env-file <fichero>` lee líneas `CLAVE=valor` (admite comentarios con `#` y
+  comillas). Sirve con cualquier cliente que no permita pasar variables de
+  entorno. Lo que ya esté en el entorno real tiene prioridad.
+- `--no-channel` quita las herramientas de vigilancia en la conexión stdio
+  directa. Úsalo con clientes que no son Claude Code: los mensajes de canal solo
+  los entrega Claude Code, así que en otro cliente una vigilancia no despertaría
+  a nadie. Esos clientes usan `wait_for_event`, o un destino `wake` en el
+  servidor compartido.
 
 ## Agentes en la nube: ChatGPT y Grok
 
@@ -539,6 +581,8 @@ puede accionar antes de dejarlo sin supervisión.
 ## Límites conocidos
 
 - Depende de una especificación en beta y de una función en preview.
+- Lo que hace el modelo tras despertar no está verificado en ningún agente: en
+  el entorno de pruebas no hay claves de modelo.
 - No verificado en una sesión interactiva real de Claude Code: la entrega por
   canal se prueba a nivel de protocolo (el servidor emite
   `notifications/claude/channel` correctamente), no viendo a Claude reaccionar.
@@ -558,8 +602,9 @@ puede accionar antes de dejarlo sin supervisión.
 - Un accesorio eliminado de Homebridge sigue apareciendo hasta 10 minutos (o
   hasta la siguiente reconexión posterior), para no perder cambios durante un
   reinicio de Homebridge.
-- Si un cliente HTTP cancela un `events/stream` sin cerrar la conexión, el
-  servidor lo mantiene hasta que la conexión se cierra.
+- Si dos clientes del mismo agente tienen abiertos streams con el mismo
+  identificador de petición y uno cancela sin cerrar su conexión, el servidor no
+  puede saber cuál es y lo mantiene hasta que la conexión se cierra.
 
 ## Desarrollo
 

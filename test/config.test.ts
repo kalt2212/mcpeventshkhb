@@ -15,7 +15,7 @@ const messageOf = (fn: () => unknown) => {
 
 describe('loadConfig', () => {
   it('reads the environment with safe defaults', () => {
-    expect(loadConfig([], env)).toEqual({ url: 'http://hb:8581', username: 'admin', password: 'pw', agent: { name: 'local', role: 'control' }, protectedAccessories: [], numericSteps: {}, watches: [] });
+    expect(loadConfig([], env)).toEqual({ url: 'http://hb:8581', username: 'admin', password: 'pw', agent: { name: 'local', role: 'control' }, channel: true, protectedAccessories: [], numericSteps: {}, watches: [] });
   });
   it('names the missing variable', () => {
     expect(messageOf(() => loadConfig([], { ...env, HOMEBRIDGE_URL: '' }))).toMatch(/^HOMEBRIDGE_URL is not set/);
@@ -120,6 +120,23 @@ describe('loadConfig', () => {
     expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'CLAW_HOOK' }, { CLAW_HOOK: undefined })).toMatch(/CLAW_HOOK is not set/);
     expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'CLAW_HOOK', token: 'inline' })).toMatch(/unknown key "token"/);
     expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'CLAW_HOOK', watches: [{ event: 'door.opened' }] })).toMatch(/watches\[0\]: Unknown event type/);
+  });
+  it('reads settings from an env file, for hosts that cannot pass environment variables', () => {
+    const files: Record<string, string> = {
+      'casa.env': ['# Homebridge', 'HOMEBRIDGE_URL=http://hb:8581', 'export HOMEBRIDGE_USERNAME="admin"', "HOMEBRIDGE_PASSWORD='p=w #1'", '', 'IGNORED LINE'].join('\n'),
+    };
+    const read = (p: string) => files[p] ?? (() => { throw new Error('ENOENT'); })();
+    const c = loadConfig(['--env-file', 'casa.env'], {}, read);
+    expect(c).toMatchObject({ url: 'http://hb:8581', username: 'admin', password: 'p=w #1' });
+    // The real environment wins over the file.
+    expect(loadConfig(['--env-file', 'casa.env'], { HOMEBRIDGE_USERNAME: 'other' }, read).username).toBe('other');
+    expect(messageOf(() => loadConfig(['--env-file', 'nope.env'], {}, read))).toMatch(/Could not read env file nope\.env/);
+    expect(messageOf(() => loadConfig(['--env-file'], {}, read))).toMatch(/--env-file needs a value/);
+  });
+  it('can turn the channel off for hosts that would never deliver its events', () => {
+    expect(loadConfig([], env).channel).toBe(true);
+    expect(loadConfig(['--no-channel'], env).channel).toBe(false);
+    expect(messageOf(() => loadConfig(['--no-channel', '--config', 'c.json'], env, file('{"watches":[{"event":"sensor.triggered"}]}')))).toMatch(/"watches" need the channel/);
   });
   it('reads bridge mode, which needs no Homebridge credentials', () => {
     const c = loadConfig(['--connect', 'http://127.0.0.1:8765/mcp', '--agent', 'salon'], { HOMEBRIDGE_EVENTS_TOKEN: 'salon-secret-0123456' });
