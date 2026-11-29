@@ -130,7 +130,7 @@ Tres familias, con una diferencia que importa: **dónde corre el agente**.
 | **OpenClaw** | Tu máquina | stdio o HTTP con cabecera; despertar por su gateway | **Probado** con OpenClaw 2026.9.2: conexión y despertar |
 | **Hermes Agent** | Tu máquina | stdio o HTTP con cabecera; despertar por su webhook | **Probado** con Hermes 0.19.0 y con el código actual (2026.9.24): conexión y despertar |
 | **OpenManus** | Tu máquina | stdio (`--env-file`) | **Probado** con su propio cliente MCP: conexión y una llamada real. No tiene entrada para despertarlo: usa `wait_for_event` |
-| **Mastra** (`@mastra/mcp`) | Tu aplicación | MCP Events nativo | **Probado** con 2.11.0: lista los eventos, se suscribe por poll y por push y recibe el evento en ambos |
+| **Mastra** (`@mastra/mcp`) | Tu aplicación | MCP Events nativo | **Probado** con 2.11.0 en los tres modos: poll, push y webhook (suscripción, verificación firmada del destino, entrega y baja) |
 | Grok (grok.com y API de xAI) | Nube | URL pública con el token en la ruta | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra Grok real** |
 | ChatGPT | Nube | URL pública con el token en la ruta; eventos por webhook | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra ChatGPT real** |
 
@@ -373,7 +373,9 @@ Lo que debes saber:
 - Quien entra desde internet en solo lectura **no recibe las herramientas de
   vigilancia** del agente: no puede crear, borrar ni leer sus vigilancias.
 - **No está probado contra ChatGPT ni Grok reales.** Está construido según su
-  documentación y probado contra un receptor HTTPS propio que verifica firmas.
+  documentación. El modo webhook, que es el que usa ChatGPT, sí está probado
+  contra un cliente real de terceros (Mastra): suscripción por la URL con
+  credencial, verificación firmada, entrega y baja.
 - No he encontrado que Grok admita MCP Events: usará las herramientas, incluida
   `wait_for_event`. Los clientes en la nube suelen cortar llamadas largas, así
   que conviene pedirle esperas cortas (30 s).

@@ -134,6 +134,31 @@ describe('HTTP server shared by several agents', () => {
     expect(hub.held.size).toBe(0);
   });
 
+  it('releases everything a stream held when its client process is killed mid-stream', async () => {
+    // The first review's finding, reproduced as reported: a streaming client is killed with SIGKILL and the
+    // server must drop the log listener, the heartbeat and the held watch it kept for it.
+    const { spawn } = await import('node:child_process');
+    const before = hub.log.listenerCount;
+    const script = `
+      const res = await fetch(${JSON.stringify(url.toString())}, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', authorization: 'Bearer ${TOKENS.alice}' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'events/stream', params: { name: 'state.held', arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600 }, cursor: null } }),
+      });
+      for await (const _ of res.body) {}
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: 'ignore' });
+    try {
+      await until(() => hub.log.listenerCount === before + 1, 8000);
+      expect(hub.held.size).toBe(1);
+      child.kill('SIGKILL');
+      await until(() => hub.log.listenerCount === before, 8000);
+      expect(hub.held.size).toBe(0);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }, 20_000);
+
   it('releases a stream when the client cancels it but keeps its connection open', async () => {
     const before = hub.log.listenerCount;
     const alice = await connect('alice');
