@@ -1,1 +1,252 @@
-# mcpeventshkhb
+# homebridge-events-mcp
+
+Un servidor MCP local que hace que **tu casa despierte a tu agente**.
+
+Controlar HomeKit desde un agente ya está resuelto. Lo que no lo estaba es lo
+contrario: que el agente se entere solo de que se ha abierto la puerta, de que
+hay una fuga o de que el garaje lleva diez minutos abierto, y actúe sin que
+nadie le escriba. Este servidor convierte los cambios de estado de
+[Homebridge](https://homebridge.io) en eventos con significado y se los entrega
+al agente.
+
+```
+Homebridge ──▶ homebridge-events-mcp ──▶ agente
+                 "Front Door: contact opened
+                  note: si es después de las 23:00, avisa a Adri"
+```
+
+Todo ocurre en tu red local. No hay nube, ni cuenta, ni URL pública.
+
+## Estado
+
+Versión 0.1, experimental. Se apoya en dos piezas que todavía pueden cambiar:
+
+- **MCP Events** (`io.modelcontextprotocol/events`, SEP-3415): en beta.
+- **Channels de Claude Code**: en *research preview*.
+
+Está probado de extremo a extremo contra un Homebridge 2.5 real con accesorios
+simulados. **No** está probado todavía en una sesión interactiva real de Claude
+Code ni contra una instalación doméstica real; ver [Límites](#límites-conocidos).
+
+## Tres formas de que el agente se entere
+
+| Camino | Para quién | Cómo |
+|---|---|---|
+| **Channel** | Claude Code | El agente crea vigilancias con `watch_event` y el evento le llega aunque esté inactivo |
+| **MCP Events** | Clientes que implementan SEP-3415 | `events/list`, `events/poll` y `events/stream` |
+| **`wait_for_event`** | Cualquier cliente MCP | Una herramienta que espera hasta que ocurre un evento |
+
+## Requisitos
+
+- Node.js 22 o superior.
+- Homebridge con su interfaz web (`homebridge-config-ui-x`) y un usuario de esa
+  interfaz.
+- Homebridge en **modo inseguro** (`-I`). Es el requisito estándar de la
+  interfaz para ver y controlar accesorios ("Accessory Control"); este proyecto
+  no lo activa por ti.
+
+No funciona con HomeKit sin Homebridge: un accesorio emparejado con la app Casa
+de Apple no acepta un segundo controlador.
+
+## Instalación
+
+El paquete aún no está publicado en npm, así que se instala desde el repo:
+
+```bash
+git clone https://github.com/kalt2212/mcpeventshkhb.git
+cd mcpeventshkhb
+npm ci
+npm run build
+```
+
+Variables de entorno:
+
+| Variable | Qué es |
+|---|---|
+| `HOMEBRIDGE_URL` | URL de la interfaz de Homebridge, p. ej. `http://192.168.1.10:8581` |
+| `HOMEBRIDGE_USERNAME` | Usuario de la interfaz |
+| `HOMEBRIDGE_PASSWORD` | Su contraseña |
+
+### Claude Code
+
+`.mcp.json` en tu proyecto (ajusta la ruta):
+
+```json
+{
+  "mcpServers": {
+    "homebridge-events": {
+      "command": "node",
+      "args": ["/ruta/a/mcpeventshkhb/dist/cli.js", "--config", "/ruta/a/watches.json"],
+      "env": {
+        "HOMEBRIDGE_URL": "http://192.168.1.10:8581",
+        "HOMEBRIDGE_USERNAME": "admin",
+        "HOMEBRIDGE_PASSWORD": "…"
+      }
+    }
+  }
+}
+```
+
+Tener el servidor en `.mcp.json` da las herramientas. Para que además **empuje
+eventos** a la sesión hay que cargarlo como canal. Durante la preview, un canal
+propio se carga así:
+
+```bash
+claude --dangerously-load-development-channels server:homebridge-events
+```
+
+Si el canal no está cargado, Claude Code descarta los eventos en silencio; las
+herramientas (incluida `wait_for_event`) siguen funcionando.
+
+Luego basta con decirle al agente algo como: *"vigila la puerta de entrada y
+avísame si se abre después de las 23:00"*. Él crea la vigilancia.
+
+### Clientes con MCP Events (modo HTTP)
+
+```bash
+export HOMEBRIDGE_EVENTS_TOKEN="$(openssl rand -base64 24)"
+node dist/cli.js --http --port 8765
+```
+
+Sirve MCP en `http://127.0.0.1:8765/mcp` con `Authorization: Bearer <token>`.
+Sin token no arranca, y por defecto solo escucha en `127.0.0.1`. En este modo no
+hay canal ni vigilancias: el cliente se suscribe con `events/poll` o
+`events/stream`.
+
+El modo webhook de MCP Events (el que usa ChatGPT) **no** está soportado: exige
+una URL pública, que es justo lo que este proyecto evita.
+
+## Eventos
+
+| Evento | Cuándo salta | Filtros |
+|---|---|---|
+| `sensor.triggered` | Un sensor se activa: contacto abierto, movimiento, ocupación, fuga, humo, CO | `kinds`, `accessory`, `room` |
+| `sensor.cleared` | El sensor vuelve a reposo | igual |
+| `security.changed` | Cambia una cerradura, puerta de garaje o alarma | `accessory` |
+| `state.held` | Algo lleva N segundos seguidos en un valor (puerta abierta 10 min) | `accessory`, `characteristic`, `equals`, `forSeconds` (todos obligatorios) |
+| `accessory.changed` | Cualquier otro cambio (luces, enchufes, lecturas) | `accessory`, `room`, `characteristic` |
+
+Cada evento lleva un resumen en una frase y el identificador del accesorio:
+
+```json
+{
+  "eventId": "9f2c1a7b-42",
+  "name": "sensor.triggered",
+  "timestamp": "2026-11-29T22:14:03.120Z",
+  "data": {
+    "summary": "Front Door: contact opened",
+    "accessoryId": "06fd00e9…",
+    "accessoryName": "Front Door",
+    "serviceType": "ContactSensor",
+    "characteristic": "ContactSensorState",
+    "previous": 0,
+    "value": 1,
+    "kind": "contact"
+  }
+}
+```
+
+### Para que el agente no se despierte por ruido
+
+- Sin vigilancia o suscripción no se entrega nada.
+- Las lecturas numéricas (temperatura, humedad, brillo) solo generan evento
+  cuando se alejan un **paso** del último valor avisado (1,0 por defecto,
+  configurable por característica).
+- Cambios idénticos del mismo accesorio en menos de 2 segundos se funden.
+- El canal empuja como mucho **6 eventos por minuto**; el resto se agrupa en un
+  resumen y se lee con `recent_events`.
+- **Humo, CO, fugas, cerraduras, garaje y alarma se saltan ese límite** y llegan
+  siempre al momento.
+
+## Herramientas
+
+| Herramienta | Qué hace |
+|---|---|
+| `list_accessories` | Lista compacta de accesorios con su estado |
+| `get_accessory` | Detalle de uno: características, valores, rangos |
+| `set_accessory` | Cambia una característica (ver [Seguridad](#seguridad)) |
+| `list_event_types` | Describe los eventos y sus filtros |
+| `recent_events` | Eventos de la última hora |
+| `wait_for_event` | Espera (hasta 300 s) al siguiente evento que case |
+| `watch_event` | Crea una vigilancia que despierta al agente; acepta `note`, `once` y `expiresInMinutes` |
+| `unwatch_event` / `list_watches` | Gestionan las vigilancias |
+
+Las tres últimas solo existen por stdio, que es donde hay canal.
+
+La `note` de una vigilancia es un recordatorio que escribe el propio agente
+("si pasa esto, haz aquello"). Vuelve junto a cada evento, así que un agente
+que se despierta horas después, quizá con el contexto compactado, sabe qué había
+decidido hacer.
+
+## Fichero de configuración
+
+Opcional, con `--config`. Ejemplo completo en
+[`examples/watches.json`](examples/watches.json).
+
+```json
+{
+  "protected": ["Garage Relay"],
+  "numericSteps": { "CurrentTemperature": 0.5 },
+  "watches": [
+    {
+      "event": "sensor.triggered",
+      "arguments": { "kinds": ["leak", "smoke", "co"] },
+      "note": "Emergencia: avisa al usuario de inmediato."
+    }
+  ]
+}
+```
+
+- `watches`: vigilancias fijas, activas desde que arranca la sesión.
+- `protected`: accesorios que quieres tratar como una cerradura.
+- `numericSteps`: paso mínimo por característica numérica.
+
+## Seguridad
+
+- **Cerraduras, garajes y alarmas no se pueden controlar** salvo que arranques
+  con `--allow-security-control`. Por defecto el agente puede verlos y recibir
+  sus eventos, pero no accionarlos.
+- Muchos plugins exponen un garaje o una cerradura como un interruptor normal,
+  y por el tipo no se distinguen. Añade esos accesorios a `protected`.
+- Los nombres de accesorios y habitaciones son texto que viene de la casa. Se
+  recortan, se dejan en una sola línea y se entregan siempre como dato dentro de
+  un formato fijo; las instrucciones del servidor le dicen al agente que no los
+  trate como órdenes.
+- Las credenciales solo se leen de variables de entorno y nunca se registran ni
+  se devuelven en herramientas.
+- El modo HTTP exige token y, en `127.0.0.1`, valida la cabecera `Host`.
+
+Aun así, dar a un agente acceso a tu casa es una decisión tuya: revisa qué
+puede accionar antes de dejarlo sin supervisión.
+
+## Límites conocidos
+
+- Depende de una especificación en beta y de una función en preview.
+- No verificado en una sesión interactiva real de Claude Code: la entrega por
+  canal se prueba a nivel de protocolo (el servidor emite
+  `notifications/claude/channel` correctamente), no viendo a Claude reaccionar.
+- No verificado contra una instalación doméstica real, solo contra un
+  Homebridge real con accesorios simulados.
+- Los eventos viven en memoria: la última hora o los últimos 1000. Se pierden al
+  reiniciar, y un cursor antiguo se marca como `truncated`.
+- Por stdio el servidor vive lo que vive la sesión del cliente; no vigila la
+  casa cuando no hay ningún agente conectado.
+- Las habitaciones son las de la distribución de la interfaz de Homebridge, no
+  las de la app Casa. Si no has organizado esa distribución, el filtro `room` no
+  casará con nada.
+- Sin HomeKit nativo y sin modo webhook.
+
+## Desarrollo
+
+```bash
+npm test                  # pruebas unitarias
+npm run test:integration  # arranca un Homebridge real con accesorios simulados
+npm run typecheck
+```
+
+El plugin de pruebas está en `test/fixtures/homebridge-events-testkit`. El
+diseño y el plan están en `docs/superpowers/`.
+
+## Licencia
+
+MIT
