@@ -123,7 +123,7 @@ export function sign(key: Buffer, id: string, timestampSeconds: number, body: st
 export interface SafePostOptions {
   timeoutMs?: number;
   /** Tests only: deliver to loopback on any port and trust a test certificate. Never set from configuration. */
-  unsafeForTests?: { allowPrivateAddresses: boolean; ca?: string };
+  unsafeForTests?: { allowPrivateAddresses: boolean; ca?: string; lookup?: (host: string) => Promise<Array<{ address: string; family: number }>> };
 }
 
 /**
@@ -140,15 +140,29 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
     const host = url.hostname.replace(/^\[|\]$/g, '');
     let addresses: Array<{ address: string; family: number }>;
     try {
-      addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await dnsLookup(host, { all: true });
+      const resolve = opts.unsafeForTests?.lookup ?? ((h: string) => dnsLookup(h, { all: true }));
+      addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await resolve(host);
     } catch {
       throw new DeliveryError('connection_refused');
     }
     if (addresses.length === 0 || (!allowPrivate && addresses.some((a) => !isPublicAddress(a.address)))) {
       throw new DeliveryError('connection_refused');
     }
-    const target = addresses[0]!;
-    return new Promise<PostResult>((resolve, reject) => {
+    // A host can have several addresses (IPv4 and IPv6). All were checked above; try them in order,
+    // and move to the next only when nothing answered, so a response is never requested twice.
+    let unreachable: DeliveryError | undefined;
+    for (const target of addresses) {
+      try {
+        return await connect(target);
+      } catch (e) {
+        if (!(e instanceof DeliveryError) || e.reason !== 'connection_refused') throw e;
+        unreachable = e;
+      }
+    }
+    throw unreachable ?? new DeliveryError('connection_refused');
+
+    function connect(target: { address: string; family: number }): Promise<PostResult> {
+     return new Promise<PostResult>((resolve, reject) => {
       // An absolute deadline: the socket timeout alone lets a receiver trickle bytes forever.
       const deadline = setTimeout(() => req.destroy(new DeliveryError('timeout')), timeoutMs);
       const done = <T>(fn: (v: T) => void) => (v: T) => {
@@ -195,7 +209,8 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
         fail(new DeliveryError('connection_refused'));
       });
       req.end(body);
-    });
+     });
+    }
   };
 }
 

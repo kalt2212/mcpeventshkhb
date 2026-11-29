@@ -246,6 +246,21 @@ describe('the real callback sender', () => {
   it('refuses plain http', async () => {
     await expect(createSafePost()('http://example.com/x', {}, '{}')).rejects.toMatchObject({ code: -32602 });
   });
+  it('tries the next address of a host when the first one does not answer', async () => {
+    // What a dual-stack name looks like when the service only listens on IPv4.
+    const lookup = async () => [
+      { address: '::1', family: 6 },
+      { address: '127.0.0.1', family: 4 },
+    ];
+    const send = createSafePost({ unsafeForTests: { allowPrivateAddresses: true, ca: cert, lookup } });
+    const before = received.length;
+    const res = await send(receiverUrl, { 'webhook-id': 'x', 'webhook-timestamp': '0', 'webhook-signature': 'v1,x' }, '{"type":"probe"}');
+    expect(res.status).toBe(200);
+    expect(received.length).toBe(before + 1);
+    const untrusted = createSafePost({ unsafeForTests: { allowPrivateAddresses: true, lookup } });
+    await expect(untrusted(receiverUrl, { 'webhook-id': 'x', 'webhook-timestamp': '0' }, '{"probe":true}')).rejects.toMatchObject({ reason: 'tls_error' });
+  });
+
   it('does not trust an unknown certificate', async () => {
     const send = createSafePost({ unsafeForTests: { allowPrivateAddresses: true } });
     await expect(send(receiverUrl, { 'webhook-id': 'x', 'webhook-timestamp': '0' }, '{"probe":true}')).rejects.toMatchObject({ reason: 'tls_error' });
