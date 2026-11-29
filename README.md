@@ -4,14 +4,28 @@
 [Homebridge](https://homebridge.io) home into events, and delivers them to an
 agent that was doing nothing, at no token cost, until that moment.
 
-> Guía completa en español: [README.es.md](README.es.md)
+> Full guide in Spanish: [README.es.md](README.es.md). This English README covers the same core setup, the architecture, and the commands you need.
+
+## How it works
 
 ```
-door opens ──▶ Homebridge ──▶ homebridge-events-mcp ──▶ your agent wakes up with:
+  Sensors and devices          Wake-up engine                    Your agent
+  (doors, leak, smoke,  ──▶   homebridge-events-mcp   ──▶   Claude Code, OpenClaw,
+   locks, garage, ...)        reads Homebridge, decides         Hermes, or any webhook
+         │                    which changes matter                     │
+         ▼                            ▲                                ▼
+  Homebridge (web UI)  ───────────────┘                    wakes only when a watch fires:
+                                                           "[home event: sensor.triggered]
+                                                            Front Door: contact opened
+                                                            note: Tell the user the front door opened."
 
-    [home event: sensor.triggered] Front Door: contact opened
-    note: Tell the user the front door opened.
+  While nothing happens: the agent sleeps and uses 0 tokens.
 ```
+
+In short: Homebridge reports what changes at home. This server keeps the watches
+you set and, only when one matches, wakes your agent with a one-line description
+and the note you wrote for it. The agent does not poll the house, so an idle home
+costs nothing in model calls.
 
 Controlling a smart home from an agent is a solved problem. The other direction
 was not: the agent finding out *by itself* that the garage has been open for ten
@@ -45,47 +59,98 @@ Apple's Home app and you have a Mac that stays on,
 This project needs neither: it runs wherever Homebridge runs and works with any
 device that has a Homebridge plugin.
 
-## Quick start
+## What you need before you start
 
-You need Node.js 22+, Homebridge with its web interface, and a user of that
-interface.
+1. **Node.js 22 or newer** on the machine that will run this server (usually the
+   same machine as Homebridge). Check with `node --version`.
+2. **Homebridge with its web interface** (`homebridge-config-ui-x`) and a user
+   account for that interface.
+3. **Homebridge in insecure mode.** The Homebridge web interface needs this to
+   read and control accessories. Start Homebridge with the `-I` flag, or turn on
+   "Insecure Mode" in the Homebridge settings and restart. This project does not
+   switch it on for you. If you use `hb-service` (the default), insecure mode is
+   already on.
+4. **An always-on agent** that supports MCP (for example Claude Code, OpenClaw or
+   Hermes Agent). Any MCP client works, but only some can be woken up by an event
+   (see the compatibility table below).
+
+This does not work with HomeKit alone, without Homebridge. An accessory paired
+with Apple Home does not accept a second controller.
+
+## Quickstart (about 60 seconds)
+
+Run these commands on the machine where Homebridge runs. Replace `openclaw` with
+`hermes`, `claude-code` or `webhook` if that is your agent.
 
 ```bash
+# 1. Install (needs Node.js 22+)
 npm install -g homebridge-events-mcp
 
-homebridge-events-mcp init --for openclaw        # or: hermes, claude-code, webhook
-```
+# 2. Create a working configuration in ~/.homebridge-events-mcp/
+homebridge-events-mcp init --for openclaw
 
-`init` writes a working configuration to `~/.homebridge-events-mcp/` (generated
-tokens in a file only you can read, the alarm watch, a systemd unit) and prints
-the exact next steps, including the commands that connect your agent. Then:
-
-```bash
-# everything in place? (the same options you start the server with)
+# 3. Check everything (Homebridge reachable, insecure mode, sensors found)
 homebridge-events-mcp doctor --http --env-file ~/.homebridge-events-mcp/server.env \
   --config ~/.homebridge-events-mcp/agents.json --state ~/.homebridge-events-mcp/state.json
 
-# start it, or install the systemd unit init wrote
+# 4. Start the server
 homebridge-events-mcp --http --env-file ~/.homebridge-events-mcp/server.env \
   --config ~/.homebridge-events-mcp/agents.json --state ~/.homebridge-events-mcp/state.json
 ```
 
-`doctor` signs in to Homebridge, counts what it sees, checks the watches in the
-configuration against the real home and that each agent's wake-up target
-answers, and says how to fix whatever is wrong:
+Before step 2, put your Homebridge password in `HOMEBRIDGE_PASSWORD` or fill it
+in `~/.homebridge-events-mcp/server.env` after `init` runs. `init` never prints
+the password or the tokens.
+
+What `doctor` looks like when everything is fine (sample output, names and counts
+will be your own):
 
 ```
+ ok    Configuration read: a shared server for 1 agent: openclaw (control, woken through openclaw).
  ok    Signed in to Homebridge at http://127.0.0.1:8581 as "admin".
- ok    23 accessories, of which 6 sensors (doors, motion, leak, smoke) and 2 protected (…).
- FAIL  Homebridge is not running in insecure mode, so its accessories cannot be read.
-       -> Turn on "Insecure Mode" in the settings of the Homebridge web interface … and restart Homebridge.
+ ok    23 accessories, of which 6 sensors (doors, motion, leak, smoke) and 2 protected (...).
 ```
 
-Add `--test-wake` to send one real wake-up to each agent.
+If something is wrong, `doctor` prints `FAIL` with the fix, for example:
 
-**Docker.** For a Homebridge that runs in a container, there is a `Dockerfile`
-and [`examples/docker-compose.yml`](examples/docker-compose.yml); the same
-`init` and `doctor` run as arguments to the image.
+```
+ FAIL  Homebridge is not running in insecure mode, so its accessories cannot be read.
+       -> Turn on "Insecure Mode" in the settings of the Homebridge web interface, and restart Homebridge.
+```
+
+Add `--test-wake` to `doctor` to send one real wake-up to each agent.
+
+Then tell your agent what to watch in plain words, for example: *"Watch the front
+door and tell me if it opens between 23:00 and 07:00."*
+
+## Commands at a glance
+
+| Command | What it does |
+|---|---|
+| `homebridge-events-mcp init --for <agent>` | Writes the configuration, tokens and a systemd unit to `~/.homebridge-events-mcp/`, and prints the next steps |
+| `homebridge-events-mcp doctor ...` | Checks the setup and says how to fix problems. Changes nothing in your home |
+| `homebridge-events-mcp --http ...` | Starts the shared server |
+| `homebridge-events-mcp --help` | Lists every option |
+
+## Run it as a service
+
+`init` writes a systemd unit with the paths already set, which can only write
+in its own folder:
+
+```bash
+sudo cp ~/.homebridge-events-mcp/homebridge-events-mcp.service /etc/systemd/system/
+sudo systemctl enable --now homebridge-events-mcp
+journalctl -u homebridge-events-mcp -f      # also has the audit log
+```
+
+## Quick start with Docker
+
+For a Homebridge that runs in a container, there is a `Dockerfile` and
+[`examples/docker-compose.yml`](examples/docker-compose.yml); the same
+`init` and `doctor` run as arguments to the image. The configuration and watches
+live in the `/data` volume. Set `TZ` to your time zone, because time windows
+(`during`) use the container clock. If your agent's gateway listens on the host's
+`127.0.0.1`, the container needs `network_mode: host`.
 
 ## How an agent uses it
 
@@ -120,13 +185,16 @@ longer be created.
 | Hermes Agent | A signed webhook route | Connects, gateway accepts the wake-up and starts a run |
 | Anything with an HTTP entry point | A JSON `POST`, bearer token and/or Standard Webhooks signature | Covered by the integration tests |
 | Clients with MCP Events (SEP-3415) | `events/poll`, `events/stream`, webhooks | Mastra's client: poll, push and webhook |
-| Any other MCP client (opencode, OpenManus, …) | `wait_for_event` | Connect and tool calls |
+| Any other MCP client (opencode, OpenManus, ...) | `wait_for_event` | Connect and tool calls |
 | ChatGPT, Grok (cloud) | Opt-in public mode, read-only by default; for ChatGPT set `"webhookId": "event"` on its agent, as OpenAI's guide asks | Built to OpenAI's and xAI's connector documentation |
 
 Several agents can share one home: each has its own token and role (`read`,
 `control`, `security`), changes are attributed to whoever made them, agents do
 not wake each other in loops, and `claim_event` keeps two of them from acting
 on the same event.
+
+The Spanish guide ([README.es.md](README.es.md)) has the full setup for each
+agent, including opencode, OpenManus, the shared-server mode and the cloud mode.
 
 ## What it costs in tokens
 
@@ -193,6 +261,20 @@ the file has a top-level `watches` list instead of `agents`.
 Everything else (several agents, the bridge for Claude Code into a shared
 server, cloud mode, MCP Events details, every limit) is in the
 [full guide](README.es.md), currently in Spanish.
+
+## Troubleshooting
+
+- **`doctor` says insecure mode is off.** Start Homebridge with `-I`, or turn on
+  "Insecure Mode" in its settings, then restart it.
+- **`doctor` says a watch will never fire because an accessory was not found.**
+  The name in the configuration must match the Homebridge name exactly. `doctor`
+  suggests the closest match.
+- **The agent is not woken, but the server runs.** Run `doctor --test-wake`, then
+  check the wake-up URL and token for that agent. For Claude Code, the channel
+  only works when the server is loaded as a development channel (see the Spanish
+  guide).
+- **Watches disappear after a restart.** Make sure you pass `--state` with a path
+  that the server can write.
 
 ## Status
 
