@@ -10,10 +10,30 @@ describe('Attribution', () => {
     expect(a.causedBy('lamp', 'On', 0)).toBeUndefined();
     expect(a.causedBy('other', 'On', 1)).toBeUndefined();
   });
-  it('attributes other characteristics of the same accessory (target then current state)', () => {
+  it('follows a target state to its current state, and only for the value that was asked for', () => {
     const a = new Attribution(10_000, () => 0);
     a.record('lock', 'LockTargetState', 0, 'bob');
+    expect(a.causedBy('lock', 'LockCurrentState', 1)).toBeUndefined();
     expect(a.causedBy('lock', 'LockCurrentState', 0)).toBe('bob');
+    expect(a.causedBy('lock', 'LockCurrentState', 0)).toBeUndefined();
+  });
+  it('covers a garage door while it is moving and when it arrives', () => {
+    const a = new Attribution(60_000, () => 0);
+    a.record('garage', 'TargetDoorState', 0, 'bob');
+    expect(a.causedBy('garage', 'CurrentDoorState', 2)).toBe('bob');
+    expect(a.causedBy('garage', 'CurrentDoorState', 0)).toBe('bob');
+    expect(a.causedBy('garage', 'CurrentDoorState', 1)).toBeUndefined();
+  });
+  it('ignores unrelated characteristics of the same accessory', () => {
+    const a = new Attribution(10_000, () => 0);
+    a.record('lamp', 'Brightness', 50, 'alice');
+    expect(a.causedBy('lamp', 'On', 1)).toBeUndefined();
+  });
+  it('can be withdrawn', () => {
+    const a = new Attribution(10_000, () => 0);
+    a.record('lamp', 'On', 1, 'alice');
+    a.forget('lamp', 'On');
+    expect(a.causedBy('lamp', 'On', 1)).toBeUndefined();
   });
   it('forgets after the window', () => {
     let now = 0;

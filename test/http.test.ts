@@ -6,6 +6,7 @@ import { startHttpServer } from '../src/http.js';
 import { Hub } from '../src/hub.js';
 import type { Accessory } from '../src/types.js';
 import { fakeAccessory, FakeSource } from './helpers/fakeSource.js';
+import { rawPost } from './helpers/rawHttp.js';
 
 const Any = z.any();
 const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
@@ -67,8 +68,10 @@ describe('HTTP server shared by several agents', () => {
   });
 
   it('rejects a request whose Host header is not local', async () => {
-    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKENS.alice}`, host: 'evil.example' }, body: '{}' });
-    expect(res.status).toBeGreaterThanOrEqual(400);
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const headers = { accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', authorization: `Bearer ${TOKENS.alice}` };
+    expect((await rawPost(url.toString(), { ...headers, host: 'evil.example' }, body)).status).toBe(403);
+    expect((await rawPost(url.toString(), { ...headers, host: 'localhost' }, body)).status).toBe(200);
   });
 
   it('tells each agent who it is', async () => {

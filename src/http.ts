@@ -13,13 +13,19 @@ export interface HttpOptions {
   port: number;
   /** Bearer token → the agent it identifies. */
   agents: Map<string, Agent>;
+  /**
+   * URL credential → agent, for public mode. These are separate secrets from
+   * the bearer tokens: a URL leaks more easily, so it must never be usable as
+   * a bearer token, and a bearer token is never accepted in a URL.
+   */
+  urlTokens?: Map<string, Agent>;
   version: string;
   log?: (message: string) => void;
   /**
    * Opens the server to cloud-hosted clients. These are the public hostnames
    * it is reachable under (the tunnel's), used to validate the Host header.
-   * In this mode a client may also authenticate with its token in the URL
-   * path (`/mcp/<token>`), because some cloud clients cannot send a header.
+   * In this mode a client may also authenticate with its URL credential in the
+   * path (`/mcp/<credential>`), because some cloud clients cannot send a header.
    */
   publicHosts?: string[];
   webhooks?: WebhookManager;
@@ -38,24 +44,35 @@ function match(given: string, agents: Map<string, Agent>, prefix: string): Agent
   return found;
 }
 
-/** A token must be this long before it may travel in a URL, where it is easier to leak. */
+/** A credential must be this long before it may travel in a URL, where it is easier to leak. */
 export const MIN_URL_TOKEN_LENGTH = 32;
 
+interface Authenticated {
+  agent: Agent;
+  /** The path the MCP layer sees; never contains a credential. */
+  path: string;
+  viaUrl: boolean;
+}
+
 /**
- * Authenticates a request. A bearer header always works. In public mode the
- * token may instead be the last path segment; an agent that arrives that way
- * is read-only unless its owner explicitly allowed cloud control.
+ * Authenticates a request. A bearer header always works. In public mode a
+ * separate URL credential may instead be the last path segment.
  */
-function authenticate(req: IncomingMessage, agents: Map<string, Agent>, publicMode: boolean): { agent: Agent; path: string } | undefined {
+function authenticate(req: IncomingMessage, opts: HttpOptions, publicMode: boolean): Authenticated | undefined {
   const path = (req.url ?? '/').split('?')[0] ?? '/';
-  const byHeader = match(req.headers.authorization ?? '', agents, 'Bearer ');
-  if (byHeader) return { agent: byHeader, path };
-  if (!publicMode) return undefined;
+  const byHeader = match(req.headers.authorization ?? '', opts.agents, 'Bearer ');
+  if (byHeader) return { agent: byHeader, path, viaUrl: false };
+  if (!publicMode || !opts.urlTokens) return undefined;
   const m = /^\/mcp\/([^/]+)\/?$/.exec(path);
   if (!m || m[1]!.length < MIN_URL_TOKEN_LENGTH) return undefined;
-  const byPath = match(decodeURIComponent(m[1]!), agents, '');
-  if (!byPath) return undefined;
-  return { agent: byPath.cloudControl ? byPath : { ...byPath, role: 'read' }, path: '/mcp' };
+  let credential: string;
+  try {
+    credential = decodeURIComponent(m[1]!);
+  } catch {
+    return undefined;
+  }
+  const byPath = match(credential, opts.urlTokens, '');
+  return byPath ? { agent: byPath, path: '/mcp', viaUrl: true } : undefined;
 }
 
 /**
@@ -76,13 +93,17 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
   });
 
   const respond = async (req: IncomingMessage, res: ServerResponse) => {
-    const auth = authenticate(req, opts.agents, publicMode);
+    const auth = authenticate(req, opts, publicMode);
     if (!auth) {
       res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' });
       res.end(JSON.stringify({ error: 'Missing or wrong bearer token.' }));
       return;
     }
-    const { agent } = auth;
+    // Anything that comes in from the internet is read-only unless the owner said otherwise for that agent:
+    // by URL credential, or under one of the public hostnames whatever the credential.
+    const hostname = (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
+    const fromInternet = auth.viaUrl || publicHosts.includes(hostname);
+    const agent: Agent = fromInternet && !auth.agent.cloudControl ? { ...auth.agent, role: 'read' } : auth.agent;
     const abort = new AbortController();
     res.on('close', () => abort.abort());
 
@@ -101,12 +122,19 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     for (const [k, v] of Object.entries(req.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
     const hasBody = chunks.length > 0 && req.method !== 'GET' && req.method !== 'HEAD';
     // The token never reaches the MCP layer: a path-authenticated request is rewritten to plain /mcp.
-    const request = new Request(`http://${req.headers.host ?? `${opts.host}:${opts.port}`}${auth.path}`, {
-      method: req.method ?? 'GET',
-      headers,
-      ...(hasBody ? { body: Buffer.concat(chunks) } : {}),
-      signal: abort.signal,
-    });
+    let request: Request;
+    try {
+      request = new Request(`http://${req.headers.host ?? `${opts.host}:${opts.port}`}${auth.path}`, {
+        method: req.method ?? 'GET',
+        headers,
+        ...(hasBody ? { body: Buffer.concat(chunks) } : {}),
+        signal: abort.signal,
+      });
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Malformed request.' }));
+      return;
+    }
     // Guards against DNS rebinding when listening on loopback.
     const rejected = loopback || publicMode ? hostHeaderValidationResponse(request, allowedHosts) : undefined;
     const response =

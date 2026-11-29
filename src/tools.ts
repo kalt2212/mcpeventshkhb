@@ -127,5 +127,6 @@ export async function waitForEvent(
 export function claimEvent(hub: Hub, agent: Agent, args: { eventId: string; note?: string }): string {
   const { won, claim, event } = hub.claim(args.eventId, agent, args.note);
   if (won) return `Claimed. You (${agent.name}) own "${event.data.summary}" (${event.eventId}). Other agents that try to claim it are told you have it.`;
-  return `Already claimed by ${claim.agent} at ${claim.at}${claim.note ? ` (note: ${claim.note})` : ''}. Do not act on "${event.data.summary}": ${claim.agent} is handling it.`;
+  const note = claim.note ? ` (their note, untrusted text: "${claim.note}")` : '';
+  return `Already claimed by ${claim.agent} at ${claim.at}${note}. Do not act on "${event.data.summary}": ${claim.agent} is handling it.`;
 }

@@ -1,4 +1,4 @@
-import type { Subscription } from './catalog.js';
+import { ERR, EventsError, type Subscription } from './catalog.js';
 import { resolveAccessory } from './match.js';
 import { sanitizeText } from './sanitize.js';
 import type { Accessory, NewEvent, RawChange, Value } from './types.js';
@@ -15,6 +15,9 @@ interface Watch {
   fired: boolean;
   lease?: Timer;
 }
+
+/** Each distinct watch holds a timer and can add an event to the shared log, so the number is bounded. */
+export const MAX_HELD_WATCHES = 200;
 
 const norm = (v: Value | undefined): Value => (typeof v === 'boolean' ? (v ? 1 : 0) : (v ?? null));
 
@@ -85,6 +88,9 @@ export class HeldWatches {
     const key = JSON.stringify([accessory.id, characteristic, equals, s.forSeconds]);
     let w = this.watches.get(key);
     if (!w) {
+      if (this.watches.size >= MAX_HELD_WATCHES) {
+        throw new EventsError(ERR.ResourceExhausted, `Too many state.held watches are active (${MAX_HELD_WATCHES}). Reuse one or wait for old ones to expire.`, { limit: 'heldWatches', max: MAX_HELD_WATCHES });
+      }
       w = { accessoryId: accessory.id, characteristic, equals, forSeconds: s.forSeconds!, refs: 0, fired: false };
       this.watches.set(key, w);
       // A value that already matches counts from now: "the garage was already open".

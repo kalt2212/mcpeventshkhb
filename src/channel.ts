@@ -15,8 +15,10 @@ export interface WakeEvent {
 /**
  * Starts delivering matching events to `onEvent` and resolves with the
  * function that stops it. Rejects (EventsError) if the subscription is invalid.
+ * `onLost` is called if the subscription later dies for good, so the agent can be
+ * told instead of waiting on a watch that will never fire.
  */
-export type Subscribe = (event: string, args: unknown, onEvent: (e: WakeEvent) => void) => Promise<() => void>;
+export type Subscribe = (event: string, args: unknown, onEvent: (e: WakeEvent) => void, onLost?: (reason: string) => void) => Promise<() => void>;
 
 /** Subscribes against the hub in this process. */
 export function hubSubscribe(hub: Hub): Subscribe {
@@ -137,7 +139,18 @@ export class ChannelBridge {
     // Reserve the slot first so concurrent adds cannot exceed the limit, then subscribe.
     this.entries.set(watch.id, entry);
     try {
-      entry.stop = await this.deps.subscribe(input.event, input.arguments, (e) => this.onEvent(e, watch));
+      entry.stop = await this.deps.subscribe(
+        input.event,
+        input.arguments,
+        (e) => this.onEvent(e, watch),
+        (reason) => {
+          if (!this.remove(watch.id)) return;
+          this.safeSend(`Watch ${watch.id} (${watch.event}) has stopped and will not fire: ${sanitizeText(reason, 200)}. Create it again with watch_event if you still need it.`, {
+            event: 'watch_lost',
+            watch_id: watch.id,
+          });
+        },
+      );
     } catch (e) {
       this.entries.delete(watch.id);
       throw e;

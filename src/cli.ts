@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import type { McpServer, Server } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
-import { buildBridgeServer, RemoteHome } from './bridge.js';
+import { buildBridgeServer, redact, RemoteHome } from './bridge.js';
 import { ChannelBridge, hubSubscribe, type Subscribe, type WatchInput } from './channel.js';
 import { ConfigError, loadConfig, USAGE, type Config } from './config.js';
 import { EventEngine } from './engine.js';
@@ -101,15 +101,15 @@ async function main(): Promise<void> {
   process.on('SIGTERM', shutdown);
 
   if (config.http) {
-    const { host, agents, publicHosts } = config.http;
+    const { host, agents, urlTokens, publicHosts } = config.http;
     const webhooks = publicHosts.length ? new WebhookManager(hub, { post: createSafePost(), log }) : undefined;
-    const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log, publicHosts, ...(webhooks ? { webhooks } : {}) });
+    const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log, publicHosts, urlTokens, ...(webhooks ? { webhooks } : {}) });
     log(`serving MCP over HTTP at http://${host}:${port}/mcp to ${agents.size} agent(s): ${[...agents.values()].map((a) => `${a.name} (${a.role})`).join(', ')}`);
     if (publicHosts.length) {
-      log(`PUBLIC MODE: accepting requests for ${publicHosts.join(', ')}. Webhook delivery and token-in-URL access (/mcp/<token>) are enabled.`);
-      log('Anyone who learns an agent URL can act as that agent. Serve it only through an HTTPS tunnel and treat the URLs as passwords.');
+      log(`PUBLIC MODE: accepting requests for ${publicHosts.join(', ')}. Webhook delivery is enabled; ${urlTokens.size} agent(s) can connect by URL credential (/mcp/<credential>).`);
+      log('Anyone who learns an agent URL can act as that agent from the internet. Serve it only through an HTTPS tunnel and treat the URLs as passwords.');
       const controllers = [...agents.values()].filter((a) => a.cloudControl && a.role !== 'read').map((a) => `${a.name} (${a.role})`);
-      log(controllers.length ? `Agents that may CHANGE things from the internet: ${controllers.join(', ')}.` : 'Agents arriving by URL are read-only.');
+      log(controllers.length ? `Agents that may CHANGE things from the internet: ${controllers.join(', ')}.` : 'Everything arriving from the internet is read-only.');
     }
     if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
       log(`WARNING: listening on ${host} over plain HTTP. Tokens travel unencrypted; only do this on a network you trust, or put TLS in front.`);
@@ -168,7 +168,7 @@ async function runBridge(config: Config): Promise<void> {
     { onerror: (e) => log(e.message) },
   );
   process.stdin.on('close', shutdown);
-  log(`bridging stdio to the shared server at ${url}`);
+  log(`bridging stdio to the shared server at ${redact(url)}`);
 }
 
 main().catch((e) => {

@@ -23,8 +23,17 @@ export interface BridgeOptions {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Where the shared server is, without the path: a `/mcp/<credential>` URL must never be echoed to the agent or the logs. */
+export function redact(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return 'the configured URL';
+  }
+}
+
 function unreachable(url: string): EventsError {
-  return new EventsError(-32603, `The shared home server at ${url} is not reachable right now. It may be starting or stopped; try again shortly.`);
+  return new EventsError(-32603, `The shared home server at ${redact(url)} is not reachable right now. It may be starting or stopped; try again shortly.`);
 }
 
 /**
@@ -55,7 +64,7 @@ export class RemoteHome {
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
       if (/401|unauthori[sz]ed/i.test(text)) {
-        throw new EventsError(ERR.Forbidden, `The shared home server at ${this.opts.url} rejected this agent's token. Tell the user to check HOMEBRIDGE_EVENTS_TOKEN.`);
+        throw new EventsError(ERR.Forbidden, `The shared home server at ${redact(this.opts.url)} rejected this agent's token. Tell the user to check HOMEBRIDGE_EVENTS_TOKEN.`);
       }
       throw unreachable(this.opts.url);
     }
@@ -120,7 +129,7 @@ export class RemoteHome {
   }
 
   /** Each subscription is one standard `events/stream` against the shared server, reopened from its cursor if it drops. */
-  readonly subscribe: Subscribe = (event, args, onEvent) =>
+  readonly subscribe: Subscribe = (event, args, onEvent, onLost) =>
     new Promise((resolve, reject) => {
       try {
         parseArgs(event, args);
@@ -174,6 +183,15 @@ export class RemoteHome {
             const code = (failure as { code?: unknown } | undefined)?.code;
             const text = failure instanceof Error ? failure.message : 'the stream closed before it was confirmed';
             reject(failure instanceof EventsError ? failure : typeof code === 'number' && FATAL.has(code) ? new EventsError(code, text) : unreachable(this.opts.url));
+            return;
+          }
+          // A rejection that will not change by itself (bad token, subscription no longer valid) ends the watch.
+          const code = (failure as { code?: unknown } | undefined)?.code;
+          if (failure instanceof EventsError || (typeof code === 'number' && FATAL.has(code))) {
+            stopped = true;
+            const why = failure instanceof Error ? failure.message : 'the shared server rejected the subscription';
+            this.log(`event stream for ${event} ended for good: ${why}`);
+            onLost?.(why);
             return;
           }
           const [min, max] = this.reconnectMs;

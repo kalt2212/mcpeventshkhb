@@ -197,7 +197,8 @@ si es **accesible desde internet**. Eso es exponer tu casa: está **apagado por
 defecto** y conviene entender qué activa antes de usarlo.
 
 ```bash
-export HOMEBRIDGE_EVENTS_TOKEN="$(openssl rand -hex 32)"
+export HOMEBRIDGE_EVENTS_TOKEN="$(openssl rand -hex 32)"      # para uso local, en cabecera
+export HOMEBRIDGE_EVENTS_URL_TOKEN="$(openssl rand -hex 32)"  # distinta, para la URL pública
 node dist/cli.js --http --port 8765 --public-host casa.tudominio.com
 ```
 
@@ -206,24 +207,30 @@ Tunnel, Tailscale Funnel o similar), que montas tú apuntando a
 `http://127.0.0.1:8765`. El servidor no abre ningún puerto hacia fuera por sí
 mismo. Con esa opción se activan tres cosas:
 
-1. **Token en la URL.** Los conectores propios de ChatGPT solo admiten "sin
-   autenticación" u OAuth, no una cabecera con token. Por eso, en modo público,
-   el agente puede identificarse con su token como último tramo de la ruta:
+1. **Credencial en la URL.** Los conectores propios de ChatGPT solo admiten
+   "sin autenticación" u OAuth, no una cabecera con token. Por eso, en modo
+   público, el agente puede identificarse con una credencial como último tramo
+   de la ruta:
 
    ```
-   https://casa.tudominio.com/mcp/<token de al menos 32 caracteres>
+   https://casa.tudominio.com/mcp/<credencial de al menos 32 caracteres>
    ```
 
-   Esa URL **es una contraseña**: quien la conozca actúa como ese agente.
-2. **Solo lectura por esa vía.** Un agente que entra por URL queda en rol
-   `read`, tenga el rol que tenga, salvo que lo permitas expresamente con
-   `"cloudControl": true` en su entrada de `agents` (o `--allow-cloud-control`
-   si usas un único token). Así, por defecto, desde internet se puede mirar y
-   recibir eventos, no accionar nada.
+   Esa URL **es una contraseña**: quien la conozca actúa como ese agente desde
+   internet. Es un secreto **distinto** del token de cabecera: una URL se filtra
+   con más facilidad, así que no sirve como token y el token no sirve en la URL.
+   Con varios agentes, cada uno declara la suya con `"urlTokenEnv"`.
+2. **Solo lectura desde internet.** Todo lo que llega por URL, o bajo el nombre
+   público con cualquier credencial, queda en rol `read`, tenga el agente el rol
+   que tenga, salvo que lo permitas expresamente con `"cloudControl": true` en
+   su entrada de `agents` (o `--allow-cloud-control` si usas un único agente).
+   Así, por defecto, desde internet se puede mirar y recibir eventos, no
+   accionar nada.
 3. **Entrega por webhook** (`events/subscribe`), que es el único modo de MCP
    Events que usa ChatGPT. Cada suscripción se verifica antes de enviar nada,
    cada envío va firmado (Standard Webhooks), se reintenta con espera creciente
    y nunca se entrega a direcciones de tu red local ni se siguen redirecciones.
+   El destino debe ser `https` en el puerto estándar.
 
 En ChatGPT: añade un conector MCP propio con esa URL y autenticación "sin
 autenticación". En Grok: añade el conector en grok.com/connectors con la misma
@@ -303,7 +310,8 @@ Los agentes no chatean entre sí: se coordinan a través de la casa.
 
 - **Reclamar eventos.** Antes de actuar sobre un evento, el agente llama a
   `claim_event`. El primero se lo queda; a los demás se les dice quién lo lleva
-  y que no actúen.
+  y que no actúen. Un agente de solo lectura no puede reclamar: reclamar hace
+  que los demás se retiren.
 - **Autoría.** Cada cambio hecho por un agente con `set_accessory` queda
   marcado con su nombre (`causedBy`).
 - **Sin bucles.** Por defecto, un cambio hecho por un agente **no despierta a
@@ -312,8 +320,11 @@ Los agentes no chatean entre sí: se coordinan a través de la casa.
   cerradura, los otros deben poder verlo. Quien quiera recibir también el resto
   añade `"includeAgentCaused": true` a su suscripción.
 
-La autoría es una heurística: se atribuye al agente cualquier cambio de ese
-accesorio que coincida con lo que pidió en los 10 segundos siguientes.
+La autoría es una heurística deliberadamente estrecha: solo se atribuye al
+agente el cambio que pidió (esa característica con ese valor) y, en cerraduras,
+garajes y similares, el estado resultante. Una sola vez, y nada si su orden no
+cambiaba nada. Cualquier otra cosa que le pase a ese accesorio cuenta como
+física y despierta a quien corresponda.
 
 ### Clientes con MCP Events (modo HTTP)
 

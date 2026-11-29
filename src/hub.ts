@@ -153,9 +153,17 @@ export class Hub {
       }
     }
     if (!this.source.connected) throw this.unreachable();
+    // A write that changes nothing causes nothing, so it must not claim whatever happens next.
+    const norm = (v: Value | undefined) => (typeof v === 'boolean' ? (v ? 1 : 0) : v);
+    const changes = norm(accessory.values[target.type]) !== norm(coerced);
     // Record before writing: the resulting change can arrive before the write returns.
-    this.attribution.record(accessory.id, target.type, coerced, agent.name);
-    return this.source.set(accessory.id, target.type, coerced);
+    if (changes) this.attribution.record(accessory.id, target.type, coerced, agent.name);
+    try {
+      return await this.source.set(accessory.id, target.type, coerced);
+    } catch (e) {
+      this.attribution.forget(accessory.id, target.type);
+      throw e;
+    }
   }
 
   /**
@@ -202,6 +210,10 @@ export class Hub {
 
   /** First agent to claim an event owns it. */
   claim(eventId: string, agent: Agent, note?: string): { won: boolean; claim: Claim; event: HomeEvent } {
+    // Claiming tells every other agent to stand down, so an observer must not be able to do it.
+    if (agent.role === 'read') {
+      throw new EventsError(ERR.Forbidden, `Agent "${agent.name}" is read-only and cannot claim events: a claim tells other agents not to act.`);
+    }
     const event = this.log.get(eventId);
     if (!event) {
       throw new EventsError(ERR.NotFound, `No event "${eventId}" in the last hour. Use the eventId exactly as it arrived, or call recent_events.`, { kind: 'event' });

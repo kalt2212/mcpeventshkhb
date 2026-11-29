@@ -112,11 +112,14 @@ describe('several agents sharing one home', () => {
   });
 
   it('only one agent gets to handle an event that several saw', async () => {
-    const [a, r] = await Promise.all([alice.tool('claim_event', { eventId: doorEventId, note: 'asking the user' }), tool(reader, 'claim_event', { eventId: doorEventId })]);
+    const [a, r] = await Promise.all([alice.tool('claim_event', { eventId: doorEventId, note: 'asking the user' }), tool(guard, 'claim_event', { eventId: doorEventId })]);
     const texts = [a.text, r.text];
     expect(texts.filter((t) => t.startsWith('Claimed.'))).toHaveLength(1);
     expect(texts.filter((t) => t.startsWith('Already claimed by'))).toHaveLength(1);
-    expect((await tool(guard, 'recent_events', { event: 'sensor.triggered' })).text).toMatch(/claimedBy=(alice|reader)/);
+    expect((await tool(reader, 'recent_events', { event: 'sensor.triggered' })).text).toMatch(/claimedBy=(alice|guard)/);
+    const observer = await tool(reader, 'claim_event', { eventId: doorEventId });
+    expect(observer.isError).toBe(true);
+    expect(observer.text).toMatch(/read-only and cannot claim/);
   });
 
   it('a change made by one agent does not wake the others, and is attributed', async () => {

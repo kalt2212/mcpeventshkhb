@@ -21,14 +21,33 @@ const norm = (v: Value): Value => (typeof v === 'boolean' ? (v ? 1 : 0) : v);
 
 interface Write {
   agent: string;
-  characteristic: string;
   value: Value;
   at: number;
+  /** The written characteristic has shown the written value. */
+  directSeen: boolean;
 }
 
 /**
- * Remembers which agent just changed what, so the resulting events can say
- * who caused them and other agents are not woken in a loop.
+ * Devices that are written through a target state and report through a
+ * current state. `accepts` says whether a current value is the result of the
+ * target that was written: 'final' when it has arrived, 'transit' on the way.
+ */
+const FOLLOWERS: Record<string, { current: string; accepts: (target: Value, current: Value) => 'final' | 'transit' | false }> = {
+  LockTargetState: { current: 'LockCurrentState', accepts: (t, c) => (t === c ? 'final' : false) },
+  TargetDoorState: { current: 'CurrentDoorState', accepts: (t, c) => (t === c ? 'final' : (t === 0 && c === 2) || (t === 1 && c === 3) ? 'transit' : false) },
+  SecuritySystemTargetState: { current: 'SecuritySystemCurrentState', accepts: (t, c) => (t === c ? 'final' : false) },
+  TargetPosition: { current: 'CurrentPosition', accepts: (t, c) => (t === c ? 'final' : false) },
+  TargetHeatingCoolingState: { current: 'CurrentHeatingCoolingState', accepts: (t, c) => (t === c ? 'final' : false) },
+};
+
+const key = (accessoryId: string, characteristic: string) => `${accessoryId}\u0000${characteristic}`;
+
+/**
+ * Remembers which agent just wrote what, so the resulting events can say who
+ * caused them and other agents are not woken in a loop. It is deliberately
+ * narrow: only the written characteristic showing the written value, and the
+ * matching current state for target/current pairs, each at most once. Anything
+ * else that happens to that accessory is treated as physical.
  */
 export class Attribution {
   private writes = new Map<string, Write>();
@@ -39,24 +58,45 @@ export class Attribution {
   ) {}
 
   record(accessoryId: string, characteristic: string, value: Value, agent: string): void {
-    this.writes.set(accessoryId, { agent, characteristic, value: norm(value), at: this.now() });
+    this.writes.set(key(accessoryId, characteristic), { agent, value: norm(value), at: this.now(), directSeen: false });
   }
 
-  /**
-   * The agent behind a change, if any. The written characteristic must show
-   * the written value; any other characteristic of that accessory counts,
-   * because a lock is written through its target state and reports through
-   * its current state.
-   */
-  causedBy(accessoryId: string, characteristic: string, value: Value): string | undefined {
-    const w = this.writes.get(accessoryId);
-    if (!w) return undefined;
-    if (this.now() - w.at > this.ttlMs) {
-      this.writes.delete(accessoryId);
+  /** Withdraws a record, for a write that did not happen. */
+  forget(accessoryId: string, characteristic: string): void {
+    this.writes.delete(key(accessoryId, characteristic));
+  }
+
+  private live(k: string, ttl: number): Write | undefined {
+    const w = this.writes.get(k);
+    if (w && this.now() - w.at > ttl) {
+      this.writes.delete(k);
       return undefined;
     }
-    if (characteristic === w.characteristic && norm(value) !== w.value) return undefined;
-    return w.agent;
+    return w;
+  }
+
+  /** The agent behind a change, if it is the direct, expected result of that agent's write. */
+  causedBy(accessoryId: string, characteristic: string, value: Value): string | undefined {
+    const v = norm(value);
+    const directKey = key(accessoryId, characteristic);
+    const follower = FOLLOWERS[characteristic];
+    // Doors and locks take a while to move, so a pending target is remembered for longer.
+    const direct = this.live(directKey, follower ? this.ttlMs * 3 : this.ttlMs);
+    if (direct && !direct.directSeen && direct.value === v) {
+      direct.directSeen = true;
+      if (!follower) this.writes.delete(directKey);
+      return direct.agent;
+    }
+    for (const [target, f] of Object.entries(FOLLOWERS)) {
+      if (f.current !== characteristic) continue;
+      const k = key(accessoryId, target);
+      const w = this.live(k, this.ttlMs * 3);
+      if (!w) continue;
+      const outcome = f.accepts(w.value, v);
+      if (outcome === 'final') this.writes.delete(k);
+      if (outcome) return w.agent;
+    }
+    return undefined;
   }
 }
 

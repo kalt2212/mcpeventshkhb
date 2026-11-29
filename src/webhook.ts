@@ -68,16 +68,29 @@ export function isPublicAddress(ip: string): boolean {
     const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
     if (mapped) return isPublicAddress(mapped[1]!);
     if (lower === '::' || lower === '::1') return false;
-    // Only global unicast (2000::/3) is public; that excludes fc00::/7, fe80::/10, ff00::/8 and the rest.
-    const first = parseInt(lower.split(':')[0] || '0', 16);
+    const [first, second] = hextets(lower);
+    // Only global unicast (2000::/3) can be public; that already excludes fc00::/7, fe80::/10, ff00::/8, 64:ff9b::/96 and the rest.
     if (first < 0x2000 || first > 0x3fff) return false;
-    return !lower.startsWith('2001:db8');
+    // Within it: IETF special purpose 2001::/23 (Teredo, benchmarking, ORCHID…), documentation, 6to4 (embeds an IPv4 address) and 3fff::/20.
+    if (first === 0x2001 && (second < 0x0200 || second === 0x0db8)) return false;
+    if (first === 0x2002) return false;
+    if (first === 0x3fff && second < 0x1000) return false;
+    return true;
   }
   return false;
 }
 
-/** A callback URL must be plain https with no credentials. Throws EventsError(InvalidParams). */
-export function parseCallbackUrl(raw: unknown): URL {
+/** The first two 16-bit groups of an IPv6 address, with `::` expanded. */
+function hextets(ip: string): [number, number] {
+  const [head = '', tail] = ip.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return [parseInt(groups[0] ?? '0', 16) || 0, parseInt(groups[1] ?? '0', 16) || 0];
+}
+
+/** A callback URL must be plain https on the standard port with no credentials. Throws EventsError(InvalidParams). */
+export function parseCallbackUrl(raw: unknown, anyPort = false): URL {
   let url: URL;
   try {
     if (typeof raw !== 'string') throw new Error('not a string');
@@ -87,6 +100,8 @@ export function parseCallbackUrl(raw: unknown): URL {
   }
   if (url.protocol !== 'https:') throw new EventsError(ERR.InvalidParams, 'delivery.url must use https.');
   if (url.username || url.password) throw new EventsError(ERR.InvalidParams, 'delivery.url must not contain credentials.');
+  // Other ports would let a subscriber probe which services a host runs.
+  if (!anyPort && url.port !== '') throw new EventsError(ERR.InvalidParams, 'delivery.url must use the standard https port (443).');
   return url;
 }
 
@@ -107,7 +122,7 @@ export function sign(key: Buffer, id: string, timestampSeconds: number, body: st
 
 export interface SafePostOptions {
   timeoutMs?: number;
-  /** Tests only: deliver to loopback and trust a test certificate. Never set from configuration. */
+  /** Tests only: deliver to loopback on any port and trust a test certificate. Never set from configuration. */
   unsafeForTests?: { allowPrivateAddresses: boolean; ca?: string };
 }
 
@@ -121,7 +136,7 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const allowPrivate = opts.unsafeForTests?.allowPrivateAddresses === true;
   return async (rawUrl, headers, body) => {
-    const url = parseCallbackUrl(rawUrl);
+    const url = parseCallbackUrl(rawUrl, allowPrivate);
     const host = url.hostname.replace(/^\[|\]$/g, '');
     let addresses: Array<{ address: string; family: number }>;
     try {
@@ -134,6 +149,14 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
     }
     const target = addresses[0]!;
     return new Promise<PostResult>((resolve, reject) => {
+      // An absolute deadline: the socket timeout alone lets a receiver trickle bytes forever.
+      const deadline = setTimeout(() => req.destroy(new DeliveryError('timeout')), timeoutMs);
+      const done = <T>(fn: (v: T) => void) => (v: T) => {
+        clearTimeout(deadline);
+        fn(v);
+      };
+      const ok = done(resolve);
+      const fail = done(reject);
       const req = request(
         {
           host: target.address,
@@ -148,21 +171,28 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
         (res) => {
           const chunks: Buffer[] = [];
           let size = 0;
+          const finish = () => ok({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') });
           res.on('data', (c: Buffer) => {
             size += c.length;
-            if (size <= 64 * 1024) chunks.push(c);
+            if (size > 64 * 1024) {
+              // Nothing we need is this large; stop reading rather than buffer or wait.
+              finish();
+              req.destroy();
+              return;
+            }
+            chunks.push(c);
           });
-          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
-          res.on('error', () => reject(new DeliveryError('connection_refused')));
+          res.on('end', finish);
+          res.on('error', () => fail(new DeliveryError('connection_refused')));
         },
       );
       req.on('timeout', () => req.destroy(new DeliveryError('timeout')));
       req.on('error', (e: NodeJS.ErrnoException) => {
-        if (e instanceof DeliveryError) return reject(e);
+        if (e instanceof DeliveryError) return fail(e);
         const code = e.code ?? '';
-        if (/CERT|TLS|SSL|ERR_TLS|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code)) return reject(new DeliveryError('tls_error'));
-        if (code === 'ETIMEDOUT') return reject(new DeliveryError('timeout'));
-        reject(new DeliveryError('connection_refused'));
+        if (/CERT|TLS|SSL|ERR_TLS|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code)) return fail(new DeliveryError('tls_error'));
+        if (code === 'ETIMEDOUT') return fail(new DeliveryError('timeout'));
+        fail(new DeliveryError('connection_refused'));
       });
       req.end(body);
     });
@@ -209,6 +239,8 @@ export interface WebhookOptions {
   priorityPerAccessoryPerMinute?: number;
   /** Failed events in a row before delivery is suspended until the next refresh. */
   suspendAfter?: number;
+  /** Tests only: accept callback URLs on any port. */
+  unsafeAllowAnyPort?: boolean;
   setTimer?: (cb: () => void, ms: number) => Timer;
   clearTimer?: (t: Timer) => void;
   log?: (message: string) => void;
@@ -239,6 +271,9 @@ const WINDOW_MS = 60_000;
  */
 export class WebhookManager {
   private subs = new Map<string, WebhookSub>();
+  /** Subscriptions whose endpoint is still being verified: id → who asked, and the outcome. */
+  private pending = new Map<string, { agent: string; done: Promise<void> }>();
+  private readonly anyPort: boolean;
   private readonly post: Post;
   private readonly now: () => number;
   private readonly retryDelays: number[];
@@ -267,6 +302,7 @@ export class WebhookManager {
     this.limit = opts.limitPerMinute ?? 6;
     this.priorityLimit = opts.priorityPerAccessoryPerMinute ?? 3;
     this.suspendAfter = opts.suspendAfter ?? 10;
+    this.anyPort = opts.unsafeAllowAnyPort === true;
     this.setTimer = opts.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimer = opts.clearTimer ?? ((t) => clearTimeout(t));
     this.log = opts.log ?? (() => {});
@@ -281,7 +317,7 @@ export class WebhookManager {
     if (delivery.mode !== undefined && delivery.mode !== 'webhook') {
       throw new EventsError(ERR.Unsupported, 'events/subscribe is only for webhook delivery.', { feature: 'deliveryMode', value: String(delivery.mode) });
     }
-    const url = parseCallbackUrl(delivery.url).toString();
+    const url = parseCallbackUrl(delivery.url, this.anyPort).toString();
     const key = parseSecret(delivery.secret);
     const sub = this.hub.subscription(params.name, params.arguments);
     const id = `sub_${createHash('sha256')
@@ -297,6 +333,13 @@ export class WebhookManager {
     const ttl = Math.min(Math.max(requested, this.minTtl), this.maxTtl);
     const expiresAt = this.now() + ttl;
 
+    // The same subscription is already being verified: wait for that one and then treat this call as its refresh.
+    const inFlight = this.pending.get(id);
+    if (inFlight) {
+      await inFlight.done.catch(() => {});
+      if (!this.subs.has(id)) throw new EventsError(CALLBACK_ENDPOINT_ERROR, 'The callback endpoint could not be verified.', { reason: 'challenge_failed' });
+    }
+
     const existing = this.subs.get(id);
     if (existing) {
       const status = this.status(existing);
@@ -308,11 +351,18 @@ export class WebhookManager {
       return { resultType: 'complete', id, refreshBefore: new Date(expiresAt).toISOString(), cursor: this.watermark(existing), truncated: false, deliveryStatus: status };
     }
 
-    if ([...this.subs.values()].filter((s) => s.agent === agent.name).length >= this.maxPerAgent) {
+    // Count the ones still being verified too, and reserve this slot before waiting on the network.
+    const held = [...this.subs.values()].filter((s) => s.agent === agent.name).length + [...this.pending.values()].filter((p) => p.agent === agent.name).length;
+    if (held >= this.maxPerAgent) {
       throw new EventsError(ERR.ResourceExhausted, `Agent "${agent.name}" already has ${this.maxPerAgent} webhook subscriptions.`, { limit: 'subscriptions', max: this.maxPerAgent });
     }
-
-    await this.verify(id, url, key);
+    const verification = this.verify(id, url, key);
+    this.pending.set(id, { agent: agent.name, done: verification });
+    try {
+      await verification;
+    } finally {
+      this.pending.delete(id);
+    }
 
     const release = sub.name === 'state.held' ? this.hub.held.acquire(sub) : undefined;
     const entry: WebhookSub = {
@@ -356,7 +406,7 @@ export class WebhookManager {
   }
 
   unsubscribe(agent: Agent, params: { name: string; arguments?: unknown; delivery?: { url?: unknown } }): Record<string, unknown> {
-    const url = parseCallbackUrl(params.delivery?.url).toString();
+    const url = parseCallbackUrl(params.delivery?.url, this.anyPort).toString();
     const id = `sub_${createHash('sha256')
       .update(canonical([agent.name, url, params.name, params.arguments ?? {}]))
       .digest('hex')
@@ -446,7 +496,8 @@ export class WebhookManager {
   }
 
   private enqueue(s: WebhookSub, e: HomeEvent): void {
-    if (!this.subs.has(s.id) || !s.active) return;
+    // Compare the object, not the id: a replaced subscription has the same id.
+    if (this.subs.get(s.id) !== s || !s.active) return;
     let allowed = false;
     if (isPriority(e)) {
       const r = this.slot(s.prioritySent.get(e.data.accessoryId) ?? [], this.priorityLimit);
@@ -481,7 +532,7 @@ export class WebhookManager {
   }
 
   private async deliver(s: WebhookSub, e: HomeEvent, attempt: number): Promise<void> {
-    if (!this.subs.has(s.id)) return;
+    if (this.subs.get(s.id) !== s) return;
     const body = JSON.stringify({ eventId: e.eventId, name: e.name, timestamp: e.timestamp, data: e.data, cursor: this.watermark(s, e.seq) });
     let failure: FailureReason | undefined;
     let giveUp = false;

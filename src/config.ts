@@ -8,7 +8,7 @@ export interface Config {
   username: string;
   password: string;
   /** Shared server: bearer token → agent. */
-  http?: { host: string; port: number; agents: Map<string, Agent>; publicHosts: string[] };
+  http?: { host: string; port: number; agents: Map<string, Agent>; urlTokens: Map<string, Agent>; publicHosts: string[] };
   /** Bridge mode: this process is a client of a shared server instead of talking to Homebridge. */
   bridge?: { url: string; token: string };
   /** Who a direct stdio connection is. */
@@ -30,6 +30,7 @@ Environment:
   HOMEBRIDGE_USERNAME       a Homebridge UI user
   HOMEBRIDGE_PASSWORD       its password
   HOMEBRIDGE_EVENTS_TOKEN   bearer token: the single agent's with --http, or yours with --connect
+  HOMEBRIDGE_EVENTS_URL_TOKEN  with --public-host: the single agent's URL credential (a different secret)
 
 Options:
   --config <file>            JSON file with "watches", "protected", "numericSteps" and "agents"
@@ -43,8 +44,9 @@ Options:
 
 Opening the shared server to cloud-hosted agents (ChatGPT, Grok). OFF by default:
   --public-host <hostname>   the public hostname your HTTPS tunnel gives this server (repeatable).
-                             Enables webhook event delivery and token-in-URL access (/mcp/<token>).
-                             Agents arriving by URL are read-only unless allowed below.
+                             Enables webhook event delivery and access by URL credential
+                             (/mcp/<credential>, a separate secret from the bearer token).
+                             Anything arriving from the internet is read-only unless allowed below.
   --allow-cloud-control      let the single default agent keep its role when it arrives by URL
                              (with "agents" in the config file, set "cloudControl": true per agent)
   --help
@@ -120,14 +122,22 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
   const config: Config = { url, username, password, agent: { name: agentName, role }, protectedAccessories: [], numericSteps: {}, watches: [] };
   if (publicHosts.length && !http) fail('--public-host only applies to the shared server; add --http.');
   if (allowCloudControl && !publicHosts.length) fail('--allow-cloud-control only applies together with --public-host.');
-  if (http) config.http = { host, port, agents: new Map(), publicHosts };
+  if (http) config.http = { host, port, agents: new Map(), urlTokens: new Map(), publicHosts };
   if (configPath) readConfigFile(configPath, readFile, config, env, http);
 
   if (config.http && config.http.agents.size === 0) {
     if (!token || token.length < 16) {
       fail(`--http needs HOMEBRIDGE_EVENTS_TOKEN set to ${tokenHelp}, or an "agents" list in the config file.`);
     }
-    config.http.agents.set(token, { name: 'default', role, ...(allowCloudControl ? { cloudControl: true } : {}) });
+    const agent: Agent = { name: 'default', role, ...(allowCloudControl ? { cloudControl: true } : {}) };
+    config.http.agents.set(token, agent);
+    const urlToken = env.HOMEBRIDGE_EVENTS_URL_TOKEN?.trim();
+    if (urlToken !== undefined && urlToken !== '') {
+      if (!publicHosts.length) fail('HOMEBRIDGE_EVENTS_URL_TOKEN only applies together with --public-host.');
+      if (urlToken.length < 32) fail('HOMEBRIDGE_EVENTS_URL_TOKEN must be at least 32 characters (for example: openssl rand -hex 32).');
+      if (urlToken === token) fail('HOMEBRIDGE_EVENTS_URL_TOKEN must be a different secret from HOMEBRIDGE_EVENTS_TOKEN: a URL leaks more easily than a header.');
+      config.http.urlTokens.set(urlToken, agent);
+    }
   }
   return config;
 }
@@ -175,7 +185,7 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
       agents.forEach((a, i) => {
         const where = `Config file ${configPath}: agents[${i}]`;
         if (!isRecord(a)) fail(`${where} must be an object with "name", "tokenEnv" and "role".`);
-        const { name, tokenEnv, role, cloudControl } = a;
+        const { name, tokenEnv, role, cloudControl, urlTokenEnv } = a;
         if (cloudControl !== undefined && typeof cloudControl !== 'boolean') fail(`${where}.cloudControl must be true or false.`);
         if (typeof name !== 'string' || !AGENT_NAME.test(name)) fail(`${where}.name must be 1-32 letters, digits, "-" or "_".`);
         if (names.has(name)) fail(`${where}: the name "${name}" is used twice.`);
@@ -185,9 +195,19 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
         }
         const secret = env[tokenEnv]?.trim();
         if (!secret || secret.length < 16) fail(`${where}: environment variable ${tokenEnv} must hold a secret of at least 16 characters.`);
-        if (config.http!.agents.has(secret)) fail(`${where}: ${tokenEnv} holds the same token as another agent; every agent needs its own.`);
+        if (config.http!.agents.has(secret) || config.http!.urlTokens.has(secret)) fail(`${where}: ${tokenEnv} holds the same token as another agent; every agent needs its own.`);
         names.add(name);
-        config.http!.agents.set(secret, { name, role: role as Role, ...(cloudControl ? { cloudControl: true } : {}) });
+        const agent: Agent = { name, role: role as Role, ...(cloudControl ? { cloudControl: true } : {}) };
+        config.http!.agents.set(secret, agent);
+        if (urlTokenEnv !== undefined) {
+          if (typeof urlTokenEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(urlTokenEnv)) fail(`${where}.urlTokenEnv must be the NAME of an environment variable.`);
+          const urlSecret = env[urlTokenEnv]?.trim();
+          if (!urlSecret || urlSecret.length < 32) fail(`${where}: environment variable ${urlTokenEnv} must hold a URL credential of at least 32 characters.`);
+          if (config.http!.agents.has(urlSecret) || config.http!.urlTokens.has(urlSecret)) {
+            fail(`${where}: ${urlTokenEnv} must be a different secret from every bearer token and every other URL credential.`);
+          }
+          config.http!.urlTokens.set(urlSecret, agent);
+        }
       });
     }
   }

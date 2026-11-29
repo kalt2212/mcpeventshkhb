@@ -26,7 +26,7 @@ const codeOf = async (p: Promise<unknown> | (() => unknown)) => {
 describe('callback URL and secret validation', () => {
   it('accepts only https URLs without credentials', async () => {
     expect(parseCallbackUrl(URL_OK).hostname).toBe('receiver.example.com');
-    for (const bad of ['http://receiver.example.com/x', 'ftp://x', 'not a url', 'https://user:pw@receiver.example.com/', 42]) {
+    for (const bad of ['http://receiver.example.com/x', 'ftp://x', 'not a url', 'https://user:pw@receiver.example.com/', 'https://receiver.example.com:8443/x', 'https://receiver.example.com:22/', 42]) {
       expect((await codeOf(() => parseCallbackUrl(bad)))?.code, String(bad)).toBe(ERR.InvalidParams);
     }
   });
@@ -50,7 +50,7 @@ describe('isPublicAddress', () => {
     for (const ip of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.10', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '192.0.2.1', '198.18.0.1']) {
       expect(isPublicAddress(ip), ip).toBe(false);
     }
-    for (const ip of ['::1', '::', 'fe80::1', 'fc00::1', 'fd12:3456::1', 'ff02::1', '::ffff:192.168.1.1', '::ffff:127.0.0.1', '2001:db8::1']) {
+    for (const ip of ['::1', '::', 'fe80::1', 'fc00::1', 'fd12:3456::1', 'ff02::1', '::ffff:192.168.1.1', '::ffff:127.0.0.1', '2001:db8::1', '2002:7f00:1::', '2001::1', '2001:0:4136:e378::1', '2001:10::1', '2001:20::1', '2001:2::1', '3fff::1', '64:ff9b::7f00:1']) {
       expect(isPublicAddress(ip), ip).toBe(false);
     }
   });
@@ -258,6 +258,57 @@ describe('WebhookManager', () => {
     await sub(2);
     expect((await codeOf(sub(3)))?.code).toBe(ERR.ResourceExhausted);
     small.stop();
+  });
+
+  it('counts subscriptions that are still being verified, so a burst cannot exceed the limit', async () => {
+    const small = new WebhookManager(hub, { post: async (_u, _h, raw) => { await new Promise((r) => setTimeout(r, 50)); return echo(JSON.parse(raw)); }, maxPerAgent: 3 });
+    const attempts = Array.from({ length: 10 }, (_, n) =>
+      small.subscribe(alice, { name: 'sensor.triggered', delivery: { url: `${URL_OK}/${n}`, secret: SECRET } }).then(() => 'ok', (e: EventsError) => e.code),
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    const results = await Promise.all(attempts);
+    expect(results.filter((r) => r === 'ok')).toHaveLength(3);
+    expect(results.filter((r) => r === ERR.ResourceExhausted)).toHaveLength(7);
+    expect(small.size).toBe(3);
+    small.stop();
+  });
+
+  it('treats concurrent identical subscribes as one subscription with one listener', async () => {
+    const before = hub.log.listenerCount;
+    const slow = new WebhookManager(hub, {
+      post: async (url, headers, raw) => {
+        const body = JSON.parse(raw);
+        posts.push({ url, headers, body, raw });
+        if (body.type === 'verification') await new Promise((r) => setTimeout(r, 50));
+        return echo(body);
+      },
+    });
+    const three = [1, 2, 3].map(() => slow.subscribe(alice, { name: 'sensor.triggered', delivery: { url: URL_OK, secret: SECRET } }));
+    await vi.advanceTimersByTimeAsync(100);
+    const ids = (await Promise.all(three)).map((r) => r.id);
+    expect(new Set(ids).size).toBe(1);
+    expect(slow.size).toBe(1);
+    expect(hub.log.listenerCount).toBe(before + 1);
+    expect(posts.filter((p) => p.body.type === 'verification')).toHaveLength(1);
+    source.change(door.id, 'ContactSensorState', 1);
+    await settle();
+    expect(events()).toHaveLength(1);
+    slow.unsubscribe(alice, { name: 'sensor.triggered', delivery: { url: URL_OK } });
+    expect(hub.log.listenerCount).toBe(before);
+    slow.stop();
+  });
+
+  it('does not let an old retry fire after the subscription was replaced', async () => {
+    await subscribe();
+    respond = (body) => (body.type ? echo(body) : { status: 503, body: '' });
+    source.change(door.id, 'ContactSensorState', 1);
+    await settle();
+    expect(events()).toHaveLength(1);
+    manager.unsubscribe(alice, { name: 'sensor.triggered', delivery: { url: URL_OK } });
+    respond = echo;
+    await subscribe();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(events()).toHaveLength(1);
   });
 
   it('replays from a cursor when asked', async () => {
