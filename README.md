@@ -110,6 +110,85 @@ herramientas (incluida `wait_for_event`) siguen funcionando.
 Luego basta con decirle al agente algo como: *"vigila la puerta de entrada y
 avísame si se abre después de las 23:00"*. Él crea la vigilancia.
 
+## Compatibilidad con otros agentes
+
+Tres familias, con una diferencia que importa: **dónde corre el agente**.
+
+| Agente | Dónde corre | Cómo conecta | Estado |
+|---|---|---|---|
+| Claude Code | Tu máquina | stdio o puente, con canal | Protocolo probado; sesión real sin probar |
+| **opencode** | Tu máquina | stdio o HTTP con cabecera | **Probado**: opencode 1.19.6 conecta por ambos |
+| OpenClaw | Tu máquina | stdio o HTTP | Sin probar; su documentación admite ambos |
+| Hermes Agent | Tu máquina | stdio o HTTP con cabecera | Sin probar; su documentación admite ambos |
+| Grok (grok.com y API de xAI) | Nube | HTTP público | **No funciona tal cual**: exige un servidor accesible desde internet |
+| ChatGPT | Nube | HTTPS público; eventos solo por webhook | **No funciona tal cual**: exige internet y el modo webhook |
+
+**OpenRouter y NVIDIA no son clientes**: son proveedores de modelos. No se
+conectan a un servidor MCP; lo hace el programa agente. Cualquier agente de la
+tabla que corra en tu máquina funciona con los modelos que le configures, sean
+de OpenRouter, de NVIDIA o de quien sea. A este servidor le da igual el modelo.
+
+Los agentes que corren en tu máquina usan las herramientas, incluida
+`wait_for_event`. Solo Claude Code tiene además canal para que el evento le
+llegue estando inactivo.
+
+### opencode
+
+`opencode.json` (comprobado con `opencode mcp list`):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "casa": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8765/mcp",
+      "oauth": false,
+      "headers": { "Authorization": "Bearer {env:HB_TOKEN_OPENCODE}" }
+    }
+  }
+}
+```
+
+O sin servidor compartido, directo por stdio:
+
+```json
+{
+  "mcp": {
+    "casa": {
+      "type": "local",
+      "command": ["node", "/ruta/a/mcpeventshkhb/dist/cli.js"],
+      "environment": {
+        "HOMEBRIDGE_URL": "http://192.168.1.10:8581",
+        "HOMEBRIDGE_USERNAME": "admin",
+        "HOMEBRIDGE_PASSWORD": "…"
+      }
+    }
+  }
+}
+```
+
+### Hermes Agent
+
+`~/.hermes/config.yaml` (según su documentación; sin probar aquí):
+
+```yaml
+mcp_servers:
+  casa:
+    url: "http://127.0.0.1:8765/mcp"
+    headers:
+      Authorization: "Bearer ${HB_TOKEN_HERMES}"
+```
+
+### OpenClaw
+
+Según su documentación (sin probar aquí):
+
+```bash
+openclaw mcp add casa --command node --arg /ruta/a/mcpeventshkhb/dist/cli.js
+openclaw mcp doctor casa --probe
+```
+
 ## Varios agentes compartiendo la casa
 
 Para más de un agente, arranca **un servidor compartido** y conecta a todos a
