@@ -16,6 +16,8 @@ const FATAL = new Set<number>([ERR.InvalidParams, ERR.NotFound, ERR.Forbidden, E
 const LIST_DEADLINE_MS = 3000;
 /** How often the shared server is asked to show that a quiet stream is still alive. */
 const HEARTBEAT_MS = 15_000;
+/** What an agent is told when something unexpected goes wrong. The detail goes to the server log, never to the agent. */
+const INTERNAL_ERROR_TEXT = 'The home server hit an unexpected error handling that request. The details were written to the server log; try again, and ask the owner to check the log if it persists.';
 
 export interface BridgeOptions {
   url: string;
@@ -271,7 +273,7 @@ export class RemoteHome {
  * The MCP server the stdio client talks to in bridge mode: the shared server's
  * tools, forwarded under this agent's identity, plus the local watch tools.
  */
-export function buildBridgeServer(remote: RemoteHome, channel: ChannelBridge, version: string): Server {
+export function buildBridgeServer(remote: RemoteHome, channel: ChannelBridge, version: string, log: (message: string) => void = (m) => process.stderr.write(`[homebridge-events] ${m}\n`)): Server {
   const server = new Server(
     { name: 'homebridge-events', version },
     {
@@ -311,7 +313,10 @@ export function buildBridgeServer(remote: RemoteHome, channel: ChannelBridge, ve
       }
       return (await remote.callTool(name, args, ctx.mcpReq.signal)) as never;
     } catch (e) {
-      return text(e instanceof Error ? e.message : String(e), true) as never;
+      // An EventsError is written for the agent. Anything else (a stack, a path, an SDK message) stays in the log.
+      if (e instanceof EventsError) return text(e.message, true) as never;
+      log(`tool ${name} failed: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`);
+      return text(INTERNAL_ERROR_TEXT, true) as never;
     }
   });
 
