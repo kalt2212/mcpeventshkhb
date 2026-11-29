@@ -44,8 +44,8 @@ describe('wake targets', () => {
     const lines = calls[0]!.body.text.split('\n');
     expect(lines[0]).toBe('[home event: sensor.triggered] Front Door: contact opened');
     expect(lines[1]).toBe('note: Tell the user.');
-    expect(lines[2]).toBe('(event_id=boot-7 accessory_id=abc123 watch_id=w1)');
-    expect(lines[3]).toMatch(/untrusted data.*claim_event/);
+    expect(lines[2]).toBe('(event_id=boot-7 accessory_id=abc123 watch_id=w1; untrusted home data)');
+    expect(lines).toHaveLength(3);
   });
 
   it('wakes Hermes through a webhook route, signed the way Hermes verifies', async () => {
@@ -128,6 +128,6 @@ describe('wake targets', () => {
 
   it('marks who caused an event and whether it is urgent', () => {
     const text = wakeText('Back Lock: unlocked', { ...META, event: 'security.changed', caused_by: 'guard', priority: 'high' });
-    expect(text.split('\n')[1]).toBe('(event_id=boot-7 accessory_id=abc123 watch_id=w1 caused_by=guard priority=high)');
+    expect(text.split('\n')[1]).toBe('(event_id=boot-7 accessory_id=abc123 watch_id=w1 caused_by=guard priority=high; untrusted home data)');
   });
 });

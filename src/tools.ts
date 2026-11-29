@@ -1,5 +1,4 @@
 import type { Agent } from './agents.js';
-import { EVENT_TYPES } from './catalog.js';
 import type { Hub } from './hub.js';
 import { matches, resolveAccessory } from './match.js';
 import { sanitizeValue } from './sanitize.js';
@@ -22,17 +21,20 @@ function withNotice(hub: Hub, text: string): string {
 export function formatEvent(e: HomeEvent, hub?: Hub): string {
   const claim = hub?.claims.get(e.eventId);
   return [
-    e.timestamp,
+    // Seconds are enough to order events, and the date is implied: history only covers the last hour.
+    e.timestamp.slice(11, 19),
     e.name,
     e.data.summary,
-    `accessoryId=${short(e.data.accessoryId)}`,
-    `eventId=${e.eventId}`,
+    `id=${e.eventId}`,
     ...(e.data.causedBy ? [`causedBy=${e.data.causedBy}`] : []),
     ...(claim ? [`claimedBy=${claim.agent}`] : []),
   ].join(' | ');
 }
 
-export function listAccessories(hub: Hub, args: { room?: string; type?: string }): string {
+/** How many accessories one listing shows. A whole large home in one answer would cost thousands of tokens. */
+export const PAGE_SIZE = 60;
+
+export function listAccessories(hub: Hub, args: { room?: string; type?: string; offset?: number }): string {
   const all = hub.accessories();
   const lower = (s?: string) => s?.toLowerCase();
   const rows = all.filter((a) => (!args.room || lower(a.room) === lower(args.room)) && (!args.type || lower(a.serviceType) === lower(args.type)));
@@ -41,7 +43,11 @@ export function listAccessories(hub: Hub, args: { room?: string; type?: string }
     const rooms = [...new Set(all.flatMap((a) => (a.room ? [a.room] : [])))].sort().join(', ');
     return withNotice(hub, `No accessories match. Types present: ${types || 'none'}. Rooms present: ${rooms || 'none (no room layout in Homebridge)'}.`);
   }
-  return withNotice(hub, ['id | name | type | room | state', ...rows.map((a) => line(a, hub))].join('\n'));
+  const offset = Math.min(Math.max(args.offset ?? 0, 0), rows.length);
+  const page = rows.slice(offset, offset + PAGE_SIZE);
+  const left = rows.length - offset - page.length;
+  const more = left > 0 ? [`${left} more. Narrow with room or type, or pass offset=${offset + PAGE_SIZE}.`] : [];
+  return withNotice(hub, ['id | name | type | room | state', ...page.map((a) => line(a, hub)), ...more].join('\n'));
 }
 
 export function getAccessory(hub: Hub, args: { accessory: string }): string {
@@ -76,8 +82,17 @@ export async function setAccessory(hub: Hub, agent: Agent, args: { accessory: st
   return `Done. ${line(a, hub)}`;
 }
 
+/** One line per event type. The full JSON schemas are for MCP Events clients (events/list), not for a model's context. */
 export function listEventTypes(): string {
-  return EVENT_TYPES.map((t) => `${t.name}: ${t.description}\n  arguments: ${JSON.stringify((t.inputSchema as { properties: object }).properties)}`).join('\n');
+  return [
+    'sensor.triggered: a sensor became active. args: kinds[] (contact, motion, occupancy, leak, smoke, co), accessory, room',
+    'sensor.cleared: a sensor went back to rest. args: same',
+    'security.changed: a lock, garage door or alarm changed state. args: accessory',
+    'state.held: a characteristic stayed at one value, e.g. a door open 10 min. args, all required: accessory, characteristic, equals, forSeconds',
+    'accessory.changed: any other change (lights, switches, readings). args: accessory, room, characteristic',
+    'All but state.held also take includeAgentCaused (default false): also report ordinary changes made by agents.',
+    'Example: {"event":"sensor.triggered","arguments":{"kinds":["contact"],"accessory":"Front Door"}}',
+  ].join('\n');
 }
 
 export function recentEvents(hub: Hub, args: { event?: string; arguments?: unknown; limit?: number }): string {
@@ -106,7 +121,6 @@ export async function waitForEvent(
       timedOut: true,
       waitedSeconds: seconds,
       next: r.next,
-      hint: 'Nothing matched. Call wait_for_event again with "after" set to this "next" value to keep waiting without missing anything.',
       ...(notice ? { warning: notice } : {}),
       ...missed,
     });
@@ -117,7 +131,8 @@ export async function waitForEvent(
     eventId: e.eventId,
     name: e.name,
     timestamp: e.timestamp,
-    data: e.data,
+    // The short id is accepted everywhere and saves the 56 characters nobody reads.
+    data: { ...e.data, accessoryId: short(e.data.accessoryId) },
     ...(claim ? { claimedBy: claim.agent } : {}),
     next: r.next,
     ...missed,

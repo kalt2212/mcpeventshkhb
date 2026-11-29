@@ -56,7 +56,7 @@ describe('as a Claude Code channel (2025-era stdio)', () => {
     expect(events).toHaveLength(1);
     expect(events[0].content).toBe('Front Door: contact opened\nnote: Tell the user the front door opened.');
     expect(events[0].meta).toMatchObject({ event: 'sensor.triggered' });
-    expect(events[0].meta.accessory_id).toMatch(/^[0-9a-f]{64}$/);
+    expect(events[0].meta.accessory_id).toMatch(/^[0-9a-f]{8}$/);
   });
 
   it('controls a lamp but refuses the lock', async () => {

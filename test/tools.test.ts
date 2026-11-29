@@ -159,11 +159,11 @@ describe('events through tools', () => {
     expect(all).toHaveLength(3);
     const filtered = recentEvents(hub, { event: 'sensor.triggered' }).split('\n');
     expect(filtered).toHaveLength(1);
-    expect(filtered[0]).toMatch(/\| sensor\.triggered \| Front Door: contact opened \| accessoryId=frontdoo \| eventId=/);
+    expect(filtered[0]).toMatch(/^\d\d:\d\d:\d\d \| sensor\.triggered \| Front Door: contact opened \| id=\S+$/);
   });
 
   it('list_event_types describes the five types', () => {
-    expect(listEventTypes().match(/^\S+:/gm)).toHaveLength(5);
+    expect(listEventTypes().match(/^[a-z]+\.[a-z]+:/gm)).toEqual(['sensor.triggered:', 'sensor.cleared:', 'security.changed:', 'state.held:', 'accessory.changed:']);
   });
 });
 

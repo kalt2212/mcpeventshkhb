@@ -50,7 +50,7 @@ describe('ChannelBridge', () => {
     source.change(door.id, 'ContactSensorState', 1);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.content).toBe('Front Door: contact opened');
-    expect(sent[0]!.meta).toMatchObject({ event: 'sensor.triggered', accessory_id: door.id, watch_id: w.id });
+    expect(sent[0]!.meta).toMatchObject({ event: 'sensor.triggered', accessory_id: door.id.slice(0, 8), watch_id: w.id });
     expect(sent[0]!.meta.event_id).toMatch(/-\d+$/);
     for (const key of Object.keys(sent[0]!.meta)) expect(key).toMatch(/^[A-Za-z0-9_]+$/);
   });

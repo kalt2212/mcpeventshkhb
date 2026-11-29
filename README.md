@@ -197,7 +197,7 @@ agente con un mensaje como:
 ```
 [home event: sensor.triggered] Front Door: contact opened
 note: Dile al usuario quién ha entrado.
-(event_id=9f2c1a7b-42 accessory_id=06fd00e9… watch_id=w1)
+(event_id=9f2c1a7b-42 accessory_id=06fd00e9 watch_id=w1; untrusted home data)
 ```
 
 `agents.json`:
@@ -471,6 +471,42 @@ El modo webhook de MCP Events (el que usa ChatGPT) solo se ofrece en
 [modo público](#agentes-en-la-nube-chatgpt-y-grok), porque exige una URL
 pública.
 
+## Coste en tokens
+
+La razón de fondo para usar eventos es el coste. Un agente que vigila la casa
+preguntando ("¿se ha abierto la puerta?") paga una llamada al modelo cada vez
+que pregunta, pase algo o no. Con eventos, **mientras no pasa nada no se gasta
+ningún token**:
+
+| Vía | Coste mientras no pasa nada | Coste cuando pasa algo |
+|---|---|---|
+| Canal de Claude Code, `wake` de OpenClaw y Hermes | Cero: el agente está dormido | Un mensaje de unas decenas de tokens |
+| MCP Events (`poll`, `stream`, webhook) | Cero: lo atiende el cliente, no el modelo | El evento |
+| `wait_for_event` | Cero: la llamada queda bloqueada, sin turnos del modelo | El evento |
+| Preguntar periódicamente con `list_accessories` | Una llamada al modelo por pregunta | Lo mismo |
+
+El servidor además está recortado para ocupar poco contexto, y hay una prueba
+(`test/tokenBudget.test.ts`) que impide que vuelva a crecer. Cifras estimadas a
+cuatro caracteres por token:
+
+| Qué | Tokens |
+|---|---|
+| Tener el servidor conectado (lista de herramientas e instrucciones), con canal | ~1.370 |
+| Lo mismo sin canal | ~1.000 |
+| Un aviso que despierta al agente | ~35 |
+| Un evento devuelto por `wait_for_event` | ~80 |
+| `list_event_types` | ~200 |
+| `list_accessories`, por accesorio | ~12 (máximo 60 por respuesta) |
+
+Antes de recortar, lo primero eran ~1.800, un aviso ~100 y `list_event_types`
+~880. Lo que queda del coste fijo es sobre todo el esquema JSON de cada
+herramienta, que genera el SDK.
+
+Otras cosas que ahorran: el límite de 6 avisos por minuto con resumen, el paso
+mínimo en lecturas numéricas, los identificadores cortos de accesorio (8
+caracteres, válidos en todas las herramientas) y las vigilancias con `once` o
+caducidad.
+
 ## Eventos
 
 | Evento | Cuándo salta | Filtros |
@@ -521,7 +557,7 @@ Cada evento lleva un resumen en una frase y el identificador del accesorio:
 
 | Herramienta | Qué hace |
 |---|---|
-| `list_accessories` | Lista compacta de accesorios con su estado |
+| `list_accessories` | Lista compacta de accesorios con su estado, de 60 en 60 |
 | `get_accessory` | Detalle de uno: características, valores, rangos |
 | `set_accessory` | Cambia una característica (ver [Seguridad](#seguridad)) |
 | `list_event_types` | Describe los eventos y sus filtros |

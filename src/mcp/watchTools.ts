@@ -2,11 +2,8 @@ import { z } from 'zod';
 import { listWatches, unwatchEvent, watchEvent, type ChannelBridge } from '../channel.js';
 
 export const eventArgs = {
-  event: z.string().describe('Event type: sensor.triggered, sensor.cleared, security.changed, state.held or accessory.changed.'),
-  arguments: z
-    .record(z.string(), z.unknown())
-    .optional()
-    .describe('Filters for that event type, e.g. {"kinds":["contact"],"accessory":"Front Door"}. See list_event_types.'),
+  event: z.string().describe('Event type, see list_event_types.'),
+  arguments: z.record(z.string(), z.unknown()).optional().describe('Filters, e.g. {"accessory":"Front Door"}.'),
 };
 
 export interface WatchToolDef {
@@ -21,27 +18,26 @@ export interface WatchToolDef {
 export const WATCH_TOOL_DEFS: WatchToolDef[] = [
   {
     name: 'watch_event',
-    description:
-      'Ask to be woken when a home event happens. The event arrives later as a channel message, even if you are idle. Always add a note saying what you intend to do when it fires: it is shown to you with the event.',
+    description: 'Be woken later when a home event happens, even if you are idle. Add a note saying what to do then: it comes back with the event.',
     schema: z.object({
       ...eventArgs,
-      note: z.string().optional().describe('Your reminder of why you are watching and what to do, e.g. "If this is after 23:00, tell the user the door is open".'),
-      once: z.boolean().optional().describe('Remove the watch after the first event.'),
-      expiresInMinutes: z.number().positive().max(10080).optional().describe('Remove the watch after this long.'),
+      note: z.string().optional().describe('Your reminder, e.g. "If after 23:00, tell the user the door is open".'),
+      once: z.boolean().optional().describe('Remove after the first event.'),
+      expiresInMinutes: z.number().positive().max(10080).optional(),
     }),
     readOnly: false,
     run: (channel, args) => watchEvent(channel, args),
   },
   {
     name: 'unwatch_event',
-    description: 'Remove a watch by id.',
-    schema: z.object({ id: z.string().describe('Watch id from watch_event or list_watches, e.g. w1.') }),
+    description: 'Remove a watch.',
+    schema: z.object({ id: z.string().describe('E.g. w1.') }),
     readOnly: false,
     run: (channel, args) => unwatchEvent(channel, args),
   },
   {
     name: 'list_watches',
-    description: 'List the current watches with their notes.',
+    description: 'Your current watches and their notes.',
     schema: z.object({}),
     readOnly: true,
     run: (channel) => listWatches(channel),
