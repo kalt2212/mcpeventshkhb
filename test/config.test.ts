@@ -27,6 +27,13 @@ describe('loadConfig', () => {
     expect(messageOf(() => loadConfig(['--http'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'short' }))).toMatch(/at least 16/);
     expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, publicHosts: [], urlTokens: new Map(), wake: new Map(), agents: new Map([['x'.repeat(24), { name: 'default', role: 'control' }]]) });
   });
+  it('keeps watches in a state file only when asked', () => {
+    expect(loadConfig(['--state', '/var/lib/hbe/state.json'], env).statePath).toBe('/var/lib/hbe/state.json');
+    expect(loadConfig([], env)).not.toHaveProperty('statePath');
+    expect(loadConfig(['--connect', 'http://127.0.0.1:8765/mcp', '--state', 's.json'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).statePath).toBe('s.json');
+    expect(messageOf(() => loadConfig(['--state'], env))).toMatch(/--state needs a value/);
+    expect(messageOf(() => loadConfig(['--state', 's.json', '--no-channel'], env))).toMatch(/--state keeps watches, and --no-channel means there are none/);
+  });
   it('reads flags', () => {
     expect(loadConfig(['--allow-security-control', '--agent', 'salon'], env).agent).toEqual({ name: 'salon', role: 'security' });
     expect(messageOf(() => loadConfig(['--agent', 'not valid!'], env))).toMatch(/--agent must be/);
@@ -110,8 +117,9 @@ describe('loadConfig', () => {
     expect(wake.get('claw')).toEqual({
       target: { type: 'openclaw', url: 'http://127.0.0.1:18789/hooks/wake', token: 'hook-token', agentId: 'main' },
       watches: [{ event: 'sensor.triggered', arguments: { kinds: ['leak'] }, note: 'alert' }],
+      secretEnv: 'CLAW_HOOK',
     });
-    expect(wake.get('hermes')).toEqual({ target: { type: 'hermes', url: 'http://127.0.0.1:8644/webhooks/casa', secret: 'whsec_abc' }, watches: [] });
+    expect(wake.get('hermes')).toEqual({ target: { type: 'hermes', url: 'http://127.0.0.1:8644/webhooks/casa', secret: 'whsec_abc' }, watches: [], secretEnv: 'HERMES_ROUTE' });
     expect(wake.get('other')).toEqual({ target: { type: 'webhook', url: 'http://127.0.0.1:9000/hook' }, watches: [] });
     const bad = (w: unknown, extra?: Record<string, string | undefined>) => messageOf(() => load([{ ...agents[0], wake: w }], extra));
     expect(bad({ type: 'telegram', url: 'http://x' })).toMatch(/type must be one of: openclaw, hermes, webhook/);

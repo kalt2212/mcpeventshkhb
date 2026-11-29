@@ -4,6 +4,7 @@ import { EventEngine } from './engine.js';
 import { HeldWatches } from './held.js';
 import { EventLog } from './log.js';
 import { matches, refMatches, resolveAccessory } from './match.js';
+import { sanitizeText } from './sanitize.js';
 import type { Accessory, AccessorySource, HomeEvent, Value } from './types.js';
 
 /** Service types that can let someone into the home or disarm it. */
@@ -127,7 +128,24 @@ export class Hub {
     return sub;
   }
 
+  /**
+   * Changes one characteristic on behalf of an agent. Every change and every
+   * refusal for lack of permission is written to the log, so the owner can
+   * see afterwards which agent did what.
+   */
   async setAccessory(agent: Agent, ref: string, characteristic: string, value: Value): Promise<Accessory> {
+    const what = `${sanitizeText(characteristic, 40)}=${sanitizeText(String(value), 40)}`;
+    try {
+      const result = await this.change(agent, ref, characteristic, value);
+      this.logger(`audit: agent "${agent.name}" set "${sanitizeText(result.name)}" ${what}`);
+      return result;
+    } catch (e) {
+      if (e instanceof EventsError && e.code === ERR.Forbidden) this.logger(`audit: REFUSED agent "${agent.name}" (${agent.role}) setting "${sanitizeText(ref)}" ${what}`);
+      throw e;
+    }
+  }
+
+  private async change(agent: Agent, ref: string, characteristic: string, value: Value): Promise<Accessory> {
     if (agent.role === 'read') {
       throw new EventsError(ERR.Forbidden, `Agent "${agent.name}" is read-only and cannot change accessories. Do not retry: tell the user that only they can change this agent's role.`);
     }

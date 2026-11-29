@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import type { McpServer, Server } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { buildBridgeServer, redact, RemoteHome } from './bridge.js';
 import { ChannelBridge, hubSubscribe, type Subscribe, type WatchInput } from './channel.js';
 import { ConfigError, loadConfig, USAGE, type Config } from './config.js';
+import { doctor, DOCTOR_USAGE, report } from './doctor.js';
 import { EventEngine } from './engine.js';
 import { startHttpServer } from './http.js';
 import { Hub } from './hub.js';
 import { buildServer } from './mcp/server.js';
+import { init, INIT_USAGE } from './setup.js';
 import { HomebridgeSource } from './source/homebridge.js';
+import { StateFile } from './state.js';
 import { createWakeSender } from './wake.js';
 import { createSafePost, WebhookManager } from './webhook.js';
 
@@ -78,9 +83,55 @@ function configWatches(channel: ChannelBridge, watches: WatchInput[], onRetry: (
   });
 }
 
+/**
+ * Creates again the watches an agent had before the restart, and keeps trying
+ * the ones whose accessory is not back yet. `connected` says whether a failure
+ * can be believed: only then is a watch eventually given up.
+ */
+function restoreWatches(channel: ChannelBridge, who: string, connected: () => boolean, onChange: (retry: () => void) => void): void {
+  if (!channel.persistent || channel.pendingCount === 0) return;
+  const saved = channel.pendingCount;
+  const retry = () => {
+    if (channel.pendingCount) void channel.retryPending(connected());
+  };
+  void channel.restore().then(() => {
+    const waiting = channel.pendingCount;
+    log(`restored ${saved - waiting} of ${saved} saved watch(es) for agent "${who}"${waiting ? `; ${waiting} not active yet and will be retried` : ''}`);
+  });
+  onChange(retry);
+  setInterval(retry, 30_000).unref();
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  if (argv.includes('--help') || argv.includes('-h')) {
+  const wantsHelp = argv.includes('--help') || argv.includes('-h');
+  if (argv[0] === 'init') {
+    if (wantsHelp) {
+      process.stdout.write(INIT_USAGE);
+      return;
+    }
+    try {
+      const { text } = init(argv.slice(1), { env: process.env, homedir: homedir(), cliPath: fileURLToPath(import.meta.url), nodePath: process.execPath, user: userInfo().username });
+      process.stdout.write(text);
+    } catch (e) {
+      if (!(e instanceof ConfigError)) throw e;
+      process.stderr.write(`${e.message}\n`);
+      process.exitCode = 2;
+    }
+    return;
+  }
+  if (argv[0] === 'doctor') {
+    if (wantsHelp) {
+      process.stdout.write(DOCTOR_USAGE);
+      return;
+    }
+    const { text, exitCode } = report(await doctor(argv.slice(1), { env: process.env }));
+    process.stdout.write(text);
+    // Set rather than forced, so the output above is flushed first.
+    process.exitCode = exitCode;
+    return;
+  }
+  if (wantsHelp) {
     process.stdout.write(USAGE);
     return;
   }
@@ -94,8 +145,9 @@ async function main(): Promise<void> {
     return;
   }
 
+  const state = config.statePath ? new StateFile(config.statePath, log) : undefined;
   if (config.bridge) {
-    await runBridge(config);
+    await runBridge(config, state);
     return;
   }
 
@@ -132,9 +184,10 @@ async function main(): Promise<void> {
     const { host, agents, urlTokens, publicHosts, wake } = config.http;
     const channels = new Map<string, ChannelBridge>();
     for (const [name, w] of wake) {
-      const channel = new ChannelBridge({ subscribe: hubSubscribe(hub, name), send: createWakeSender(w.target, { log }) });
+      const channel = new ChannelBridge({ subscribe: hubSubscribe(hub, name), send: createWakeSender(w.target, { log }), ...(state ? { store: state.for(name) } : {}) });
       channels.set(name, channel);
       configWatches(channel, w.watches, (retry) => source.on('status', (s) => s.connected && retry()));
+      restoreWatches(channel, name, () => source.connected, (retry) => source.on('status', retry));
     }
     const webhooks = publicHosts.length ? new WebhookManager(hub, { post: createSafePost(), log }) : undefined;
     const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log, publicHosts, urlTokens, channels, ...(webhooks ? { webhooks } : {}) });
@@ -153,9 +206,12 @@ async function main(): Promise<void> {
   }
 
   const servers = new Set<McpServer | Server>();
-  const channel = config.channel ? new ChannelBridge({ subscribe: hubSubscribe(hub, config.agent.name), send: channelSender(servers) }) : undefined;
-  if (channel) configWatches(channel, config.watches, (retry) => source.on('status', (s) => s.connected && retry()));
+  const channel = config.channel
+    ? new ChannelBridge({ subscribe: hubSubscribe(hub, config.agent.name), send: channelSender(servers), ...(state ? { store: state.for(config.agent.name) } : {}) })
+    : undefined;
   if (channel) {
+    configWatches(channel, config.watches, (retry) => source.on('status', (s) => s.connected && retry()));
+    restoreWatches(channel, config.agent.name, () => source.connected, (retry) => source.on('status', retry));
     const mcp = buildServer(hub, { version: version(), agent: config.agent, channel });
     servers.add(mcp);
     await serveChannelStdio(mcp, shutdown);
@@ -167,7 +223,7 @@ async function main(): Promise<void> {
 }
 
 /** Bridge mode: a stdio server for one agent that is itself a client of the shared server. */
-async function runBridge(config: Config): Promise<void> {
+async function runBridge(config: Config, state: StateFile | undefined): Promise<void> {
   const { url, token } = config.bridge!;
   const remote = new RemoteHome({ url, token, version: version(), log });
   try {
@@ -178,7 +234,9 @@ async function runBridge(config: Config): Promise<void> {
 
   const servers = new Set<McpServer | Server>();
   const subscribe: Subscribe = remote.subscribe;
-  const channel = new ChannelBridge({ subscribe, send: channelSender(servers) });
+  const channel = new ChannelBridge({ subscribe, send: channelSender(servers), ...(state ? { store: state.for(config.agent.name) } : {}) });
+  // Here a failure only says that the shared server could not be reached, so a saved watch is never given up.
+  restoreWatches(channel, config.agent.name, () => false, () => {});
   const retryTimer = setInterval(() => retryWatches?.(), 15_000);
   retryTimer.unref();
   let retryWatches: (() => void) | undefined;

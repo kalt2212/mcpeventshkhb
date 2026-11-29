@@ -233,6 +233,30 @@ describe('HeldWatches', () => {
   });
 });
 
+describe('a mistyped accessory name', () => {
+  const all = [accessory('Front Door'), accessory('Back Door'), accessory('Desk Lamp'), accessory('TV')];
+  const hint = (ref: string) => {
+    try {
+      resolveAccessory(ref, all);
+    } catch (e) {
+      return (e as Error).message;
+    }
+    return 'resolved';
+  };
+
+  it('is answered with the accessories it is close to', () => {
+    expect(hint('Front Dor')).toMatch(/No accessory called "Front Dor"\. Did you mean: "Front Door" \(/);
+    expect(hint('desk lmap')).toMatch(/Did you mean: "Desk Lamp"/);
+    expect(hint('Frontdoor')).toMatch(/Did you mean: "Front Door"/);
+  });
+
+  it('does not suggest something unrelated, least of all for a short name', () => {
+    expect(hint('Garage')).toMatch(/Call list_accessories/);
+    expect(hint('TX')).toMatch(/Call list_accessories/);
+    expect(hint('Door')).toMatch(/Did you mean: "Front Door".*"Back Door"/);
+  });
+});
+
 describe('during: a time-of-day window', () => {
   // Built from local time, so the test means the same in any timezone.
   const at = (h: number, m = 0) => new Date(2026, 0, 15, h, m, 0).toISOString();

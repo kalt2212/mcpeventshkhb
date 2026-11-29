@@ -23,15 +23,25 @@ export interface Config {
   protectedAccessories: string[];
   numericSteps: Record<string, number>;
   watches: WatchInput[];
+  /** File where the watches agents create are kept, so they survive a restart. */
+  statePath?: string;
 }
 
 /** How to wake one agent of the shared server, and the watches it always has. */
 export interface AgentWake {
   target: WakeTarget;
   watches: WatchInput[];
+  /** Name of the environment variable that holds the target's token or secret, for messages about it. */
+  secretEnv?: string;
 }
 
 export const USAGE = `homebridge-events-mcp — wakes AI agents when something happens at home (via Homebridge)
+
+Getting started:
+  homebridge-events-mcp init --for <openclaw|hermes|claude-code|webhook>
+                     writes the configuration and prints the exact next steps
+  homebridge-events-mcp doctor [the options you run the server with]
+                     checks Homebridge, the configuration and the wake-up targets
 
 Three ways to run it:
   (default)          one agent over stdio, talking to Homebridge directly
@@ -49,6 +59,8 @@ Options:
   --config <file>            JSON file with "watches", "protected", "numericSteps" and "agents"
   --env-file <file>          read KEY=VALUE settings from a file, for hosts that cannot set
                              environment variables for the server they launch
+  --state <file>             keep the watches agents create in this file, so they survive
+                             a restart (without it they last while the server runs)
   --agent <name>             name of the agent on a direct stdio connection (default "local")
   --no-channel               stdio only: do not offer the watch tools. Use it with hosts other than
                              Claude Code, which would never deliver a channel message
@@ -107,12 +119,14 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
   let connect: string | undefined;
   const publicHosts: string[] = [];
   let allowCloudControl = false;
+  let statePath: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
     const value = () => argv[++i] ?? fail(`${flag} needs a value.`);
     if (flag === '--config') configPath = value();
     else if (flag === '--env-file') value();
+    else if (flag === '--state') statePath = value();
     else if (flag === '--no-channel') channel = false;
     else if (flag === '--http') http = true;
     else if (flag === '--host') host = value();
@@ -145,7 +159,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
     if (http) fail('--connect and --http cannot be combined: a bridge is a client of a shared server.');
     if (!channel) fail('--no-channel does not apply to --connect: the bridge exists to deliver channel messages. Use the HTTP URL directly instead.');
     if (!token) fail(`--connect needs HOMEBRIDGE_EVENTS_TOKEN: the token the shared server gave this agent.`);
-    const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [] };
+    const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [], ...(statePath ? { statePath } : {}) };
     if (configPath) readConfigFile(configPath, readFile, config, env, false);
     return config;
   }
@@ -156,7 +170,8 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
   const username = need('HOMEBRIDGE_USERNAME');
   const password = env.HOMEBRIDGE_PASSWORD || fail(`HOMEBRIDGE_PASSWORD is not set.\n\n${USAGE}`);
 
-  const config: Config = { url, username, password, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [] };
+  const config: Config = { url, username, password, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [], ...(statePath ? { statePath } : {}) };
+  if (statePath && !http && !channel) fail('--state keeps watches, and --no-channel means there are none: remove one of the two.');
   if (publicHosts.length && !http) fail('--public-host only applies to the shared server; add --http.');
   if (allowCloudControl && !publicHosts.length) fail('--allow-cloud-control only applies together with --public-host.');
   if (http) config.http = { host, port, agents: new Map(), urlTokens: new Map(), publicHosts, wake: new Map() };
@@ -294,13 +309,14 @@ function parseWake(raw: unknown, where: string, env: NodeJS.ProcessEnv, configPa
   }
   if (type === 'openclaw') {
     if (!token) fail(`${at}: an "openclaw" target needs "tokenEnv": the variable holding OpenClaw's hooks.token.`);
-    return { target: { type, url, token, ...(typeof agentId === 'string' ? { agentId } : {}), ...(typeof sessionKey === 'string' ? { sessionKey } : {}) }, watches: fixed };
+    return { target: { type, url, token, ...(typeof agentId === 'string' ? { agentId } : {}), ...(typeof sessionKey === 'string' ? { sessionKey } : {}) }, watches: fixed, secretEnv: tokenEnv as string };
   }
   if (type === 'hermes') {
     if (!secret) fail(`${at}: a "hermes" target needs "secretEnv": the variable holding the secret of the Hermes webhook route.`);
-    return { target: { type, url, secret }, watches: fixed };
+    return { target: { type, url, secret }, watches: fixed, secretEnv: secretEnv as string };
   }
-  return { target: { type: 'webhook', url, ...(token ? { token } : {}), ...(secret ? { secret } : {}) }, watches: fixed };
+  const named = (tokenEnv ?? secretEnv) as string | undefined;
+  return { target: { type: 'webhook', url, ...(token ? { token } : {}), ...(secret ? { secret } : {}) }, watches: fixed, ...(named ? { secretEnv: named } : {}) };
 }
 
 /** KEY=VALUE lines; `#` comments (whole-line or after a value), blank lines and an optional `export ` prefix are allowed, and values may be quoted. */

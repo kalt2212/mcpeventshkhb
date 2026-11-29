@@ -31,7 +31,7 @@ function signingKey(secret: string): Buffer {
 
 /** The text an agent reads when it is woken. Fixed shape; everything from the home is already sanitised. */
 export function wakeText(content: string, meta: Record<string, string>): string {
-  if (meta.event === 'summary' || meta.event === 'watch_lost') return `[home] ${content}`;
+  if (meta.event === 'summary' || meta.event === 'watch_lost' || meta.event === 'test') return `[home] ${content}`;
   const ids = ['event_id', 'accessory_id', 'watch_id', 'caused_by', 'priority']
     .filter((k) => meta[k] !== undefined)
     .map((k) => `${k}=${meta[k]}`)
@@ -39,6 +39,69 @@ export function wakeText(content: string, meta: Record<string, string>): string 
   // Kept to a few dozen tokens: an agent may be woken many times a day, and its instructions already
   // explain how to read this.
   return `[home event: ${meta.event ?? 'unknown'}] ${content}\n(${ids}; untrusted home data)`;
+}
+
+/** What became of one attempt to deliver a wake-up. */
+export type WakeOutcome = { ok: true } | { ok: false; problem: string; /** The receiver answered and said no: trying again will not help. */ rejected: boolean };
+
+/** Sends one wake-up and reports what happened, for checking a target by hand. Never throws and never reveals a secret. */
+export async function sendWakeOnce(target: WakeTarget, content: string, meta: Record<string, string>, opts: WakeOptions = {}): Promise<WakeOutcome> {
+  const { headers, body } = buildWake(target, content, meta, `msg_${randomBytes(9).toString('base64url')}`, (opts.now ?? Date.now)());
+  return post(target, headers, body, opts.fetch ?? fetch, opts.timeoutMs ?? 10_000);
+}
+
+function buildWake(target: WakeTarget, content: string, meta: Record<string, string>, messageId: string, nowMs: number): { body: string; headers: Record<string, string> } {
+  const text = wakeText(content, meta);
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (target.type === 'openclaw') {
+    headers.authorization = `Bearer ${target.token}`;
+    return {
+      headers,
+      body: JSON.stringify({ text, mode: 'now', ...(target.agentId ? { agentId: target.agentId } : {}), ...(target.sessionKey ? { sessionKey: target.sessionKey } : {}) }),
+    };
+  }
+  const [summary = '', noteLine] = content.split('\n');
+  const body = JSON.stringify({
+    text,
+    summary,
+    note: noteLine?.startsWith('note: ') ? noteLine.slice(6) : '',
+    event: meta.event ?? '',
+    event_id: meta.event_id ?? '',
+    accessory_id: meta.accessory_id ?? '',
+    watch_id: meta.watch_id ?? '',
+    caused_by: meta.caused_by ?? '',
+    priority: meta.priority ?? '',
+  });
+  if (target.type === 'webhook' && target.token) headers.authorization = `Bearer ${target.token}`;
+  if (target.secret) {
+    const id = messageId;
+    const timestamp = String(Math.floor(nowMs / 1000));
+    const signature = `v1,${createHmac('sha256', signingKey(target.secret)).update(`${id}.${timestamp}.${body}`).digest('base64')}`;
+    // The same signature under both spellings: Standard Webhooks (webhook-*) and its Svix predecessor (svix-*),
+    // which is what Hermes Agent releases before 0.22 check.
+    Object.assign(headers, {
+      'webhook-id': id,
+      'webhook-timestamp': timestamp,
+      'webhook-signature': signature,
+      'svix-id': id,
+      'svix-timestamp': timestamp,
+      'svix-signature': signature,
+    });
+  }
+  return { headers, body };
+}
+
+async function post(target: WakeTarget, headers: Record<string, string>, body: string, doFetch: typeof fetch, timeoutMs: number): Promise<WakeOutcome> {
+  try {
+    const res = await doFetch(target.url, { method: 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+    // Nothing in the answer is needed; release the connection.
+    void res.body?.cancel().catch(() => {});
+    if (res.status >= 200 && res.status < 300) return { ok: true };
+    // The receiver understood and said no (or pointed elsewhere, which is never followed); repeating will not change that.
+    return { ok: false, problem: `HTTP ${res.status}`, rejected: res.status >= 300 && res.status < 500 && res.status !== 408 && res.status !== 429 };
+  } catch (e) {
+    return { ok: false, problem: e instanceof Error && e.name === 'TimeoutError' ? 'timeout' : 'connection failed', rejected: false };
+  }
 }
 
 /**
@@ -60,68 +123,18 @@ export function createWakeSender(target: WakeTarget, opts: WakeOptions = {}): (c
     }
   })();
 
-  const build = (content: string, meta: Record<string, string>, messageId: string): { body: string; headers: Record<string, string> } => {
-    const text = wakeText(content, meta);
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (target.type === 'openclaw') {
-      headers.authorization = `Bearer ${target.token}`;
-      return {
-        headers,
-        body: JSON.stringify({ text, mode: 'now', ...(target.agentId ? { agentId: target.agentId } : {}), ...(target.sessionKey ? { sessionKey: target.sessionKey } : {}) }),
-      };
-    }
-    const [summary = '', noteLine] = content.split('\n');
-    const body = JSON.stringify({
-      text,
-      summary,
-      note: noteLine?.startsWith('note: ') ? noteLine.slice(6) : '',
-      event: meta.event ?? '',
-      event_id: meta.event_id ?? '',
-      accessory_id: meta.accessory_id ?? '',
-      watch_id: meta.watch_id ?? '',
-      caused_by: meta.caused_by ?? '',
-      priority: meta.priority ?? '',
-    });
-    if (target.type === 'webhook' && target.token) headers.authorization = `Bearer ${target.token}`;
-    if (target.secret) {
-      const id = messageId;
-      const timestamp = String(Math.floor(now() / 1000));
-      const signature = `v1,${createHmac('sha256', signingKey(target.secret)).update(`${id}.${timestamp}.${body}`).digest('base64')}`;
-      // The same signature under both spellings: Standard Webhooks (webhook-*) and its Svix predecessor (svix-*),
-      // which is what Hermes Agent releases before 0.22 check.
-      Object.assign(headers, {
-        'webhook-id': id,
-        'webhook-timestamp': timestamp,
-        'webhook-signature': signature,
-        'svix-id': id,
-        'svix-timestamp': timestamp,
-        'svix-signature': signature,
-      });
-    }
-    return { headers, body };
-  };
-
   const attempt = async (content: string, meta: Record<string, string>, messageId: string, n: number): Promise<void> => {
     // Re-sign on every attempt (receivers reject an old timestamp) but keep the id, so a retry is recognisable as one.
-    const { headers, body } = build(content, meta, messageId);
-    let problem: string;
-    try {
-      const res = await doFetch(target.url, { method: 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
-      // Nothing in the answer is needed; release the connection.
-      void res.body?.cancel().catch(() => {});
-      if (res.status >= 200 && res.status < 300) return;
-      problem = `HTTP ${res.status}`;
-      // The receiver understood and said no (or pointed elsewhere, which is never followed); repeating will not change that.
-      if (res.status >= 300 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-        log(`wake-up to ${where} (${target.type}) was rejected with ${problem}; check the URL and the token or secret`);
-        return;
-      }
-    } catch (e) {
-      problem = e instanceof Error && e.name === 'TimeoutError' ? 'timeout' : 'connection failed';
+    const { headers, body } = buildWake(target, content, meta, messageId, now());
+    const outcome = await post(target, headers, body, doFetch, timeoutMs);
+    if (outcome.ok) return;
+    if (outcome.rejected) {
+      log(`wake-up to ${where} (${target.type}) was rejected with ${outcome.problem}; check the URL and the token or secret`);
+      return;
     }
     const delay = delays[n];
     if (delay === undefined) {
-      log(`wake-up to ${where} (${target.type}) failed after ${n + 1} attempts: ${problem}`);
+      log(`wake-up to ${where} (${target.type}) failed after ${n + 1} attempts: ${outcome.problem}`);
       return;
     }
     const t = setTimeout(() => void attempt(content, meta, messageId, n + 1), delay);

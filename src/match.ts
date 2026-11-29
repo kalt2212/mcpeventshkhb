@@ -53,11 +53,36 @@ export function resolveAccessory(ref: string, all: Accessory[]): Accessory {
     );
   }
   const needle = ref.toLowerCase();
-  const near = all.filter((a) => a.name.toLowerCase().includes(needle) || needle.includes(a.name.toLowerCase()));
+  const squeezed = needle.replace(/\s+/g, '');
+  // A name that contains or is contained in the reference, or one that is a typo away from it.
+  const near = all.filter((a) => {
+    const name = a.name.toLowerCase();
+    if (name.includes(needle) || needle.includes(name)) return true;
+    const compact = name.replace(/\s+/g, '');
+    return squeezed.length >= 4 && editDistance(squeezed, compact) <= Math.floor(Math.max(squeezed.length, compact.length) / 5);
+  });
   const hint = near.length
     ? ` Did you mean: ${near.slice(0, 5).map(describe).join('; ')}?`
     : all.length
       ? ' Call list_accessories to see what exists.'
       : ' No accessories are known yet; Homebridge may be unreachable.';
   throw new EventsError(ERR.NotFound, `No accessory called "${ref}".${hint}`, { kind: 'accessory' });
+}
+
+/** How many single-character edits (insert, delete, replace, swap of neighbours) turn one string into the other. */
+function editDistance(a: string, b: string): number {
+  let before: number[] = [];
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let best = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) best = Math.min(best, before[j - 2]! + 1);
+      current.push(best);
+    }
+    before = previous;
+    previous = current;
+  }
+  return previous[b.length]!;
 }

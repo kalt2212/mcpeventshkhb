@@ -134,7 +134,9 @@ export class HomebridgeSource implements AccessorySource {
   private async refresh(): Promise<void> {
     if (!this.token) await this.login();
     const res = await this.request('/api/accessories');
-    if (!res.ok) throw new Error(`Homebridge returned HTTP ${res.status} for the accessory list. Is it running in insecure mode (-I)?`);
+    // The UI answers 400 "Homebridge must be running in insecure mode to access accessories."
+    if (res.status === 400) throw new Error('Homebridge is not running in insecure mode, so its accessories cannot be read.');
+    if (!res.ok) throw new Error(`Homebridge returned HTTP ${res.status} for the accessory list.`);
     const services = (await res.json()) as UiService[];
     await this.loadRooms();
     // Right after Homebridge restarts, its UI answers before the accessories are back.
