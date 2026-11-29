@@ -72,6 +72,8 @@ export class HomebridgeSource implements AccessorySource {
   private changedAt = new Map<string, number>();
   private socket?: Socket;
   private retry?: ReturnType<typeof setTimeout>;
+  /** Counts reads over REST, so that an answer overtaken by a later read can be told apart and dropped. */
+  private reads = 0;
   private backoff = 1000;
   private stopped = false;
   private loaded = false;
@@ -137,6 +139,7 @@ export class HomebridgeSource implements AccessorySource {
 
   private async connect(): Promise<void> {
     await this.refresh();
+    if (this.stopped) return;
     this.backoff = 1000;
     this.setStatus({ connected: true });
     this.openSocket();
@@ -144,6 +147,7 @@ export class HomebridgeSource implements AccessorySource {
 
   /** Re-reads everything over REST and reports whatever changed since the last look. */
   private async refresh(): Promise<void> {
+    const read = ++this.reads;
     if (!this.token) await this.login();
     const res = await this.request('/api/accessories');
     // The UI answers 400 "Homebridge must be running in insecure mode to access accessories."
@@ -151,6 +155,9 @@ export class HomebridgeSource implements AccessorySource {
     if (!res.ok) throw new Error(`Homebridge returned HTTP ${res.status} for the accessory list.`);
     const services = (await res.json()) as UiService[];
     await this.loadRooms();
+    // An answer can arrive after a read that was asked later, or after the source was stopped. What it
+    // carries is then the older of the two, and applying it would report changes that are not news.
+    if (read !== this.reads || this.stopped) return;
     // Right after Homebridge restarts, its UI answers before the accessories are back.
     // Forgetting them at that moment would hide every change that happened while it was
     // down, so an accessory is only dropped once it has stayed missing for a while.

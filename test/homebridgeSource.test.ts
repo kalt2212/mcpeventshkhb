@@ -168,6 +168,46 @@ describe('HomebridgeSource over the UI socket', () => {
     expect(changes).toEqual(['Front Door.ContactSensorState 0->1', 'Front Door.ContactSensorState 1->0']);
   });
 
+  it('drops a second look that was overtaken by a newer read, instead of bringing older values back', async () => {
+    await start([door(0), lamp(0)], { changeWinsMs: 200, pollFallbackMs: 100 });
+    ui.fresh([door(0), lamp(0)]);
+    await sleep(50);
+    // A disagreement, so a second look is due in a moment...
+    ui.state.services = [door(1), lamp(0)];
+    ui.changed([door(1)]);
+    await sleep(30);
+    ui.fresh([door(0), lamp(0)]);
+    // ...and Homebridge takes its time to answer it, with what was true when it was asked.
+    ui.state.delayRest = 700;
+    await sleep(350);
+    expect(ui.state.delayRest).toBe(0);
+    // Meanwhile the lamp is turned on and the live connection breaks: everything is read again, and that read is the newer one.
+    ui.state.services = [door(1), lamp(1)];
+    ui.dropClients();
+    await sleep(300);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1', 'Lamp.On 0->1']);
+    // The slow answer arrives last and still says the lamp is off.
+    await sleep(500);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1', 'Lamp.On 0->1']);
+    expect(state('Lamp')).toBe(1);
+  });
+
+  it('reports nothing from a read that was still on its way when it was stopped', async () => {
+    await start([door(0), lamp(0)], { changeWinsMs: 200, pollFallbackMs: 100 });
+    ui.fresh([door(0), lamp(0)]);
+    await sleep(50);
+    ui.state.services = [door(1), lamp(1)];
+    ui.changed([door(1)]);
+    await sleep(30);
+    ui.fresh([door(0), lamp(0)]);
+    ui.state.delayRest = 400;
+    await sleep(350);
+    expect(ui.state.delayRest).toBe(0);
+    await source.stop();
+    await sleep(500);
+    expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
+  });
+
   it('still takes a full list as the truth for everything that did not just change', async () => {
     await start([door(0), lamp(0), garage(1)]);
     ui.fresh([door(0), lamp(0), garage(1)]);

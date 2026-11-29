@@ -28,8 +28,11 @@ const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
  */
 export async function fakeUi(initial: UiService[], opts: { marker?: string | null } = {}) {
   const marker = opts.marker === undefined ? 'hap-accessories-ready-for-control' : opts.marker;
-  /** `failRest`: how many of the next reads of the accessory list answer 503, as a busy Homebridge does. */
-  const state = { services: clone(initial), restCalls: 0, failRest: 0, clients: [] as Socket[], gets: 0 };
+  /**
+   * `failRest`: how many of the next reads of the accessory list answer 503, as a busy Homebridge does.
+   * `delayRest`: the next read is answered this many milliseconds late, with what was true when it was asked.
+   */
+  const state = { services: clone(initial), restCalls: 0, failRest: 0, delayRest: 0, clients: [] as Socket[], gets: 0 };
   const http = createServer((req, res) => {
     const json = (code: number, body: unknown) => {
       res.writeHead(code, { 'content-type': 'application/json' });
@@ -42,6 +45,13 @@ export async function fakeUi(initial: UiService[], opts: { marker?: string | nul
       if (state.failRest > 0) {
         state.failRest--;
         return json(503, { message: 'Service Unavailable' });
+      }
+      if (state.delayRest > 0) {
+        const asked = clone(state.services);
+        const wait = state.delayRest;
+        state.delayRest = 0;
+        setTimeout(() => json(200, asked), wait);
+        return;
       }
       return json(200, state.services);
     }
@@ -69,6 +79,10 @@ export async function fakeUi(initial: UiService[], opts: { marker?: string | nul
     /** A change, as the UI reports it: a list with only the services that changed. */
     changed: (list: UiService[]) => send('accessories-data', clone(list)),
     announce: (event: string) => send(event),
+    /** The live connection breaks, as when the UI restarts. */
+    dropClients: () => {
+      for (const c of state.clients.splice(0)) c.disconnect(true);
+    },
     close: () => io.close(),
   };
 }
