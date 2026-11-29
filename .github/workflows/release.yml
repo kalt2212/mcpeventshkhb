@@ -1,9 +1,9 @@
 name: Release
 
 # Publishes the version in package.json:
-#   - a GitHub release vX.Y.Z with the packed tarball, installable with
-#       npm install -g https://github.com/kalt2212/mcpeventshkhb/releases/download/v0.1.0/homebridge-events-mcp-0.1.0.tgz
-#   - the package on npm, if the repository has an NPM_TOKEN secret.
+#   - a GitHub release vX.Y.Z with the packed tarball (homebridge-events-mcp-X.Y.Z.tgz);
+#   - the package on npm, if the repository has an NPM_TOKEN secret. Without it, that same tarball
+#     can be published by hand: npm publish homebridge-events-mcp-X.Y.Z.tgz --access public
 # Run it by hand from the Actions tab (on main), or by pushing a tag vX.Y.Z that matches the version.
 # A version is released once, from one commit. Running it again on that commit (or on its tag) only does
 # what is still missing, such as the npm publication; it never replaces a tarball that is already out.
