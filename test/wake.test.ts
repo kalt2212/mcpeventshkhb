@@ -121,6 +121,22 @@ describe('wake targets', () => {
     expect(logs.join('\n')).not.toMatch(/very-secret|another-secret|signing-secret|should-never-be-logged|x=1/);
   });
 
+  it('does not retry a redirect, which it never follows', async () => {
+    statuses = [302];
+    sender({ type: 'webhook', url: 'http://x/hook' })(CONTENT, META);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toHaveLength(1);
+    expect(logs[0]).toMatch(/HTTP 302/);
+  });
+
+  it('keeps one message id across the retries of a message that has no event id', async () => {
+    statuses = [503, 503, 200];
+    sender({ type: 'hermes', url: 'http://h/webhooks/casa', secret: 's' })('3 more home events…', { event: 'summary', suppressed: '3' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toHaveLength(3);
+    expect(new Set(calls.map((c) => c.headers['webhook-id'])).size).toBe(1);
+  });
+
   it('labels summaries and lost watches differently from events', () => {
     expect(wakeText('12 more home events matched…', { event: 'summary', suppressed: '12' })).toBe('[home] 12 more home events matched…');
     expect(wakeText('Watch w1 has stopped', { event: 'watch_lost', watch_id: 'w1' })).toBe('[home] Watch w1 has stopped');

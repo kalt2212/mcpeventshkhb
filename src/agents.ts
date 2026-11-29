@@ -61,9 +61,10 @@ export class Attribution {
     this.writes.set(key(accessoryId, characteristic), { agent, value: norm(value), at: this.now(), directSeen: false });
   }
 
-  /** Withdraws a record, for a write that did not happen. */
-  forget(accessoryId: string, characteristic: string): void {
-    this.writes.delete(key(accessoryId, characteristic));
+  /** Withdraws an agent's record, for a write that did not happen. Another agent's record on the same characteristic stays. */
+  forget(accessoryId: string, characteristic: string, agent?: string): void {
+    const k = key(accessoryId, characteristic);
+    if (agent === undefined || this.writes.get(k)?.agent === agent) this.writes.delete(k);
   }
 
   private live(k: string, ttl: number): Write | undefined {

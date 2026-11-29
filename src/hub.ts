@@ -167,7 +167,7 @@ export class Hub {
     try {
       return await this.source.set(accessory.id, target.type, coerced);
     } catch (e) {
-      this.attribution.forget(accessory.id, target.type);
+      this.attribution.forget(accessory.id, target.type, agent.name);
       throw e;
     }
   }
@@ -177,11 +177,11 @@ export class Hub {
    * abort. With `after`, events that happened since that position are
    * returned first, so an agent that was busy between two waits misses nothing.
    */
-  waitFor(sub: Subscription, timeoutMs: number, signal?: AbortSignal, after?: string): Promise<WaitResult> {
+  waitFor(sub: Subscription, timeoutMs: number, signal?: AbortSignal, after?: string, owner?: string): Promise<WaitResult> {
     return new Promise((resolve, reject) => {
       let release: (() => void) | undefined;
       try {
-        if (sub.name === 'state.held') release = this.held.acquire(sub);
+        if (sub.name === 'state.held') release = this.held.acquire(sub, owner);
       } catch (e) {
         reject(e);
         return;

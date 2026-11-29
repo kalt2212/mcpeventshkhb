@@ -169,6 +169,42 @@ describe('HTTP server shared by several agents', () => {
     await until(() => hub.log.listenerCount === before);
   });
 
+  it('closes a stream whose client stopped reading instead of buffering for it without bound', async () => {
+    const { connect: tcp } = await import('node:net');
+    await close();
+    const small = await startHttpServer(hub, { host: '127.0.0.1', port: 0, agents: new Map<string, Agent>([[TOKENS.alice, { name: 'alice', role: 'control' }]]), version: '0', maxStallMs: 300 });
+    close = small.close;
+    const before = hub.log.listenerCount;
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'events/stream', params: { name: 'accessory.changed', cursor: null } });
+    const socket = tcp(small.port, '127.0.0.1');
+    await new Promise<void>((r) => socket.once('connect', () => r()));
+    socket.write(
+      `POST /mcp HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\naccept: application/json, text/event-stream\r\nmcp-protocol-version: 2025-06-18\r\nauthorization: Bearer ${TOKENS.alice}\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    );
+    socket.pause(); // never read the response
+    await until(() => hub.log.listenerCount === before + 1);
+    // Enough to fill the socket buffers, spread over ticks as real events are.
+    for (let batch = 0; batch < 300 && hub.log.listenerCount > before; batch++) {
+      for (let i = 0; i < 100; i++) source.change(lamp.id, 'On', (batch * 100 + i) % 2 ? 0 : 1);
+      await new Promise((r) => setImmediate(r));
+    }
+    await until(() => hub.log.listenerCount === before, 8000);
+    socket.destroy();
+  }, 30_000);
+
+  it('does not close a stream whose client is simply quiet', async () => {
+    await close();
+    const patient = await startHttpServer(hub, { host: '127.0.0.1', port: 0, agents: new Map<string, Agent>([[TOKENS.alice, { name: 'alice', role: 'control' }]]), version: '0', maxStallMs: 200 });
+    close = patient.close;
+    url = new URL(`http://127.0.0.1:${patient.port}/mcp`);
+    const before = hub.log.listenerCount;
+    const alice = await connect('alice');
+    void alice.request({ method: 'events/stream', params: { name: 'accessory.changed', cursor: null } }, Any, { timeout: 60_000 }).catch(() => undefined);
+    await until(() => hub.log.listenerCount === before + 1);
+    await new Promise((r) => setTimeout(r, 700));
+    expect(hub.log.listenerCount).toBe(before + 1);
+  });
+
   for (const era of ['2025-06-18', '2026-07-28']) {
     it(`releases a stream when the connection is dropped without a clean cancel (${era})`, async () => {
       const before = hub.log.listenerCount;

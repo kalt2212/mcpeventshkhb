@@ -291,7 +291,8 @@ export class HomebridgeSource implements AccessorySource {
   private apply(services: UiService[]): void {
     const at = Date.now();
     for (const service of services) {
-      if (!service || typeof service.uniqueId !== 'string' || HOUSEKEEPING.has(service.type)) continue;
+      // Ids are echoed to agents as they are, so anything that is not a plain identifier is left out.
+      if (!service || typeof service.uniqueId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(service.uniqueId) || HOUSEKEEPING.has(service.type)) continue;
       const next = this.toAccessory(service);
       const previous = this.snapshot.get(next.id);
       this.snapshot.set(next.id, next);

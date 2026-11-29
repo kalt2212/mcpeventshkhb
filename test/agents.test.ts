@@ -29,6 +29,12 @@ describe('Attribution', () => {
     a.record('lamp', 'Brightness', 50, 'alice');
     expect(a.causedBy('lamp', 'On', 1)).toBeUndefined();
   });
+  it('one agent withdrawing its failed write does not erase another agent\'s record', () => {
+    const a = new Attribution(10_000, () => 0);
+    a.record('lamp', 'On', 1, 'bob');
+    a.forget('lamp', 'On', 'alice');
+    expect(a.causedBy('lamp', 'On', 1)).toBe('bob');
+  });
   it('can be withdrawn', () => {
     const a = new Attribution(10_000, () => 0);
     a.record('lamp', 'On', 1, 'alice');

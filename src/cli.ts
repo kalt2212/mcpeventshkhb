@@ -132,7 +132,7 @@ async function main(): Promise<void> {
     const { host, agents, urlTokens, publicHosts, wake } = config.http;
     const channels = new Map<string, ChannelBridge>();
     for (const [name, w] of wake) {
-      const channel = new ChannelBridge({ subscribe: hubSubscribe(hub), send: createWakeSender(w.target, { log }) });
+      const channel = new ChannelBridge({ subscribe: hubSubscribe(hub, name), send: createWakeSender(w.target, { log }) });
       channels.set(name, channel);
       configWatches(channel, w.watches, (retry) => source.on('status', (s) => s.connected && retry()));
     }
@@ -153,7 +153,7 @@ async function main(): Promise<void> {
   }
 
   const servers = new Set<McpServer | Server>();
-  const channel = config.channel ? new ChannelBridge({ subscribe: hubSubscribe(hub), send: channelSender(servers) }) : undefined;
+  const channel = config.channel ? new ChannelBridge({ subscribe: hubSubscribe(hub, config.agent.name), send: channelSender(servers) }) : undefined;
   if (channel) configWatches(channel, config.watches, (retry) => source.on('status', (s) => s.connected && retry()));
   if (channel) {
     const mcp = buildServer(hub, { version: version(), agent: config.agent, channel });

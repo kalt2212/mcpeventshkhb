@@ -224,7 +224,7 @@ note: Dile al usuario quién ha entrado.
 ```
 
 `watches` dentro de `wake` son vigilancias fijas, activas aunque el agente no
-haya creado ninguna. Los secretos van siempre en variables de entorno; el
+haya creado ninguna. Son tuyas: el agente no puede borrarlas. Los secretos van siempre en variables de entorno; el
 fichero solo dice cómo se llaman. La URL de `wake` la escribes tú, así que puede
 ser local.
 
@@ -309,7 +309,8 @@ con `HOMEBRIDGE_EVENTS_TOKEN` en ese fichero.
 
 - `--env-file <fichero>` lee líneas `CLAVE=valor` (admite comentarios con `#` y
   comillas). Sirve con cualquier cliente que no permita pasar variables de
-  entorno. Lo que ya esté en el entorno real tiene prioridad.
+  entorno. Se puede repetir: un fichero posterior pisa al anterior, y lo que
+  esté en el entorno real (y no vacío) tiene prioridad sobre todos.
 - `--no-channel` quita las herramientas de vigilancia en la conexión stdio
   directa. Úsalo con clientes que no son Claude Code: los mensajes de canal solo
   los entrega Claude Code, así que en otro cliente una vigilancia no despertaría
@@ -364,6 +365,13 @@ URL, o pásala como `server_url` en la API de xAI.
 
 Lo que debes saber:
 
+- **El túnel debe conservar la cabecera `Host`** con tu nombre público (es lo
+  que hace Cloudflare Tunnel por defecto). Como defensa adicional, en modo
+  público cualquier petición que traiga cabeceras de proxy (`X-Forwarded-For`,
+  `CF-Connecting-IP`, `Forwarded`…) se trata como venida de internet aunque el
+  `Host` diga `localhost`.
+- Quien entra desde internet en solo lectura **no recibe las herramientas de
+  vigilancia** del agente: no puede crear, borrar ni leer sus vigilancias.
 - **No está probado contra ChatGPT ni Grok reales.** Está construido según su
   documentación y probado contra un receptor HTTPS propio que verifica firmas.
 - No he encontrado que Grok admita MCP Events: usará las herramientas, incluida
@@ -646,6 +654,11 @@ puede accionar antes de dejarlo sin supervisión.
 - Un accesorio eliminado de Homebridge sigue apareciendo hasta 10 minutos (o
   hasta la siguiente reconexión posterior), para no perder cambios durante un
   reinicio de Homebridge.
+- Un cliente HTTP que deja de leer su respuesta durante 15 segundos es
+  desconectado, para no acumularle eventos en memoria; un stream de eventos se
+  reanuda desde su cursor.
+- Cada agente puede mantener como mucho 50 vigilancias de "estado mantenido"
+  distintas (200 entre todos).
 - Si dos clientes del mismo agente tienen abiertos streams con el mismo
   identificador de petición y uno cancela sin cerrar su conexión, el servidor no
   puede saber cuál es y lo mantiene hasta que la conexión se cierra.

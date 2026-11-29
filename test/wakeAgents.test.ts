@@ -125,6 +125,46 @@ describe('agents that are woken through their own host', () => {
     expect(d.headers['webhook-signature']).toBe(expected);
   });
 
+  it('does not let a caller from the internet create, remove or read the agent\'s watches', async () => {
+    // The same agent, reached through its URL credential: read-only, and a note it wrote would later be
+    // shown to the real agent as its own reminder.
+    const urlTokens = new Map<string, Agent>([['claw-url-credential-0123456789abcdef', { name: 'claw', role: 'control' }]]);
+    const channels = new Map<string, ChannelBridge>([['claw', new ChannelBridge({ subscribe: hubSubscribe(hub), send: () => {} })]]);
+    await channels.get('claw')!.add({ event: 'sensor.triggered', note: 'owner watch' }, 'config');
+    const open = await startHttpServer(hub, {
+      host: '127.0.0.1',
+      port: 0,
+      agents: new Map<string, Agent>([[TOKENS.claw, { name: 'claw', role: 'control' }]]),
+      urlTokens,
+      channels,
+      publicHosts: ['casa.example.com'],
+      version: '0',
+    });
+    try {
+      const client = new Client({ name: 'cloud', version: '0' });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${open.port}/mcp/claw-url-credential-0123456789abcdef`)));
+      clients.push(client);
+      const names = (await client.listTools()).tools.map((t) => t.name);
+      expect(names).not.toContain('watch_event');
+      expect(names).not.toContain('unwatch_event');
+      expect(names).not.toContain('list_watches');
+      expect(channels.get('claw')!.list()).toHaveLength(1);
+    } finally {
+      await open.close();
+    }
+  });
+
+  it('does not let an agent remove the watches its owner configured', async () => {
+    const bridge = new ChannelBridge({ subscribe: hubSubscribe(hub), send: () => {} });
+    const fixed = await bridge.add({ event: 'sensor.triggered', arguments: { kinds: ['leak'] }, note: 'emergency' }, 'config');
+    const own = await bridge.add({ event: 'sensor.triggered' });
+    const { unwatchEvent } = await import('../src/channel.js');
+    expect(() => unwatchEvent(bridge, { id: fixed.id })).toThrow(/set by the owner/);
+    expect(unwatchEvent(bridge, { id: own.id })).toBe(`Removed ${own.id}.`);
+    expect(bridge.list().map((w) => w.id)).toEqual([fixed.id]);
+    bridge.stop();
+  });
+
   it('keeps each agent\'s watches to itself', async () => {
     const claw = await connect('claw');
     const hermes = await connect('hermes');

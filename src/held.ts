@@ -6,13 +6,20 @@ import type { Accessory, NewEvent, RawChange, Value } from './types.js';
 type Timer = ReturnType<typeof setTimeout>;
 
 interface Watch {
+  key: string;
   accessoryId: string;
   characteristic: string;
   equals: Value;
   forSeconds: number;
-  refs: number;
+  /** How many holds (references or poll leases, across all owners) keep this watch alive. */
+  holds: number;
   timer?: Timer;
   fired: boolean;
+}
+
+/** What one owner holds on one watch. */
+interface Hold {
+  refs: number;
   lease?: Timer;
 }
 
@@ -21,15 +28,20 @@ const RECHECK_MS = 30_000;
 
 /** Each distinct watch holds a timer and can add an event to the shared log, so the number is bounded. */
 export const MAX_HELD_WATCHES = 200;
+/** One agent may not use up the table for everyone else. */
+export const MAX_HELD_WATCHES_PER_OWNER = 50;
 
 const norm = (v: Value | undefined): Value => (typeof v === 'boolean' ? (v ? 1 : 0) : (v ?? null));
 
 /**
  * Derives `state.held` events ("the door has been open for 10 minutes").
  * These need live timers, so they only exist while something is watching.
+ * Identical watches are shared; every hold belongs to an owner (an agent), and
+ * each owner has its own quota.
  */
 export class HeldWatches {
   private watches = new Map<string, Watch>();
+  private owners = new Map<string, Map<Watch, Hold>>();
   private readonly setTimer: (cb: () => void, ms: number) => Timer;
   private readonly clearTimer: (t: Timer) => void;
   private readonly now: () => number;
@@ -50,28 +62,28 @@ export class HeldWatches {
     this.now = deps.now ?? Date.now;
   }
 
-  /** Starts (or shares) a watch. Returns the function that releases it. Throws if the accessory is unknown. */
-  acquire(s: Subscription): () => void {
-    const w = this.ensure(s);
-    w.refs++;
+  /** Starts (or shares) a watch. Returns the function that releases it. Throws if the accessory is unknown or a quota is reached. */
+  acquire(s: Subscription, owner = 'shared'): () => void {
+    const { watch, hold } = this.hold(s, owner);
+    hold.refs++;
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      w.refs--;
-      this.collect(w);
+      hold.refs--;
+      this.settle(owner, watch, hold);
     };
   }
 
-  /** Poll lease: keeps the watch alive for ttlMs after the most recent call. */
-  touch(s: Subscription, ttlMs: number): void {
-    const w = this.ensure(s);
-    if (w.lease) this.clearTimer(w.lease);
-    w.lease = this.setTimer(() => {
-      w.lease = undefined;
-      this.collect(w);
+  /** Poll lease: keeps the watch alive for ttlMs after the owner's most recent call. */
+  touch(s: Subscription, ttlMs: number, owner = 'shared'): void {
+    const { watch, hold } = this.hold(s, owner);
+    if (hold.lease) this.clearTimer(hold.lease);
+    hold.lease = this.setTimer(() => {
+      hold.lease = undefined;
+      this.settle(owner, watch, hold);
     }, ttlMs);
-    w.lease.unref?.();
+    hold.lease.unref?.();
   }
 
   onChange(c: RawChange): void {
@@ -86,22 +98,56 @@ export class HeldWatches {
     return this.watches.size;
   }
 
-  private ensure(s: Subscription): Watch {
+  /** Finds or creates the watch and this owner's hold on it, enforcing both quotas for a hold that is new. */
+  private hold(s: Subscription, owner: string): { watch: Watch; hold: Hold } {
     const accessory = resolveAccessory(s.accessory ?? '', this.deps.list());
     const characteristic = Object.keys(accessory.values).find((k) => k.toLowerCase() === (s.characteristic ?? '').toLowerCase()) ?? s.characteristic!;
     const equals = norm(s.equals);
     const key = JSON.stringify([accessory.id, characteristic, equals, s.forSeconds]);
-    let w = this.watches.get(key);
-    if (!w) {
-      if (this.watches.size >= MAX_HELD_WATCHES) {
-        throw new EventsError(ERR.ResourceExhausted, `Too many state.held watches are active (${MAX_HELD_WATCHES}). Reuse one or wait for old ones to expire.`, { limit: 'heldWatches', max: MAX_HELD_WATCHES });
-      }
-      w = { accessoryId: accessory.id, characteristic, equals, forSeconds: s.forSeconds!, refs: 0, fired: false };
-      this.watches.set(key, w);
-      // A value that already matches counts from now: "the garage was already open".
-      if (norm(accessory.values[characteristic]) === equals) this.arm(w);
+
+    let watch = this.watches.get(key);
+    const held = this.owners.get(owner) ?? new Map<Watch, Hold>();
+    const existing = watch && held.get(watch);
+    if (existing) return { watch: watch!, hold: existing };
+
+    if (held.size >= MAX_HELD_WATCHES_PER_OWNER) {
+      throw new EventsError(
+        ERR.ResourceExhausted,
+        `You already hold ${MAX_HELD_WATCHES_PER_OWNER} different state.held watches. Reuse one, or wait for the ones you no longer poll to expire.`,
+        { limit: 'heldWatches', max: MAX_HELD_WATCHES_PER_OWNER },
+      );
     }
-    return w;
+    if (!watch) {
+      if (this.watches.size >= MAX_HELD_WATCHES) {
+        throw new EventsError(ERR.ResourceExhausted, `Too many state.held watches are active (${MAX_HELD_WATCHES}). Try again later.`, {
+          limit: 'heldWatches',
+          max: MAX_HELD_WATCHES,
+        });
+      }
+      watch = { key, accessoryId: accessory.id, characteristic, equals, forSeconds: s.forSeconds!, holds: 0, fired: false };
+      this.watches.set(key, watch);
+      // A value that already matches counts from now: "the garage was already open".
+      if (norm(accessory.values[characteristic]) === equals) this.arm(watch);
+    }
+    const hold: Hold = { refs: 0 };
+    held.set(watch, hold);
+    this.owners.set(owner, held);
+    watch.holds++;
+    return { watch, hold };
+  }
+
+  /** Drops an owner's hold once it has neither references nor a lease, and the watch once nobody holds it. */
+  private settle(owner: string, watch: Watch, hold: Hold): void {
+    if (hold.refs > 0 || hold.lease) return;
+    const held = this.owners.get(owner);
+    if (held?.get(watch) !== hold) return;
+    held.delete(watch);
+    if (held.size === 0) this.owners.delete(owner);
+    watch.holds--;
+    if (watch.holds > 0) return;
+    if (watch.timer) this.clearTimer(watch.timer);
+    watch.timer = undefined;
+    this.watches.delete(watch.key);
   }
 
   private arm(w: Watch): void {
@@ -146,12 +192,6 @@ export class HeldWatches {
         heldSeconds: w.forSeconds,
       },
     });
-  }
-
-  private collect(w: Watch): void {
-    if (w.refs > 0 || w.lease) return;
-    if (w.timer) this.clearTimer(w.timer);
-    for (const [key, value] of this.watches) if (value === w) this.watches.delete(key);
   }
 }
 

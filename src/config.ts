@@ -82,7 +82,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 /** Reads settings from flags, environment and the optional config file. Throws ConfigError with a message meant for the terminal. */
 export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFile: (path: string) => string = (p) => readFileSync(p, 'utf8')): Config {
   // An env file fills in what the real environment does not set.
-  let env: NodeJS.ProcessEnv = processEnv;
+  let fromFiles: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] !== '--env-file') continue;
     const file = argv[i + 1] ?? fail('--env-file needs a value.');
@@ -92,8 +92,11 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
     } catch (e) {
       fail(`Could not read env file ${file}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    env = { ...parseEnvFile(text), ...env };
+    // A later file overrides an earlier one; the real environment overrides them all, unless a variable is set but empty.
+    fromFiles = { ...fromFiles, ...parseEnvFile(text) };
   }
+  const real = Object.fromEntries(Object.entries(processEnv).filter(([, v]) => v !== undefined && v !== ''));
+  const env: NodeJS.ProcessEnv = { ...fromFiles, ...real };
   let configPath: string | undefined;
   let http = false;
   let host = '127.0.0.1';
@@ -140,6 +143,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
 
   if (connect) {
     if (http) fail('--connect and --http cannot be combined: a bridge is a client of a shared server.');
+    if (!channel) fail('--no-channel does not apply to --connect: the bridge exists to deliver channel messages. Use the HTTP URL directly instead.');
     if (!token) fail(`--connect needs HOMEBRIDGE_EVENTS_TOKEN: the token the shared server gave this agent.`);
     const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [] };
     if (configPath) readConfigFile(configPath, readFile, config, env, false);
@@ -159,6 +163,9 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
   if (configPath) readConfigFile(configPath, readFile, config, env, http);
 
   if (!channel && config.watches.length) fail('"watches" need the channel: remove --no-channel, or remove them from the config file.');
+  if (config.http && config.http.agents.size > 0 && env.HOMEBRIDGE_EVENTS_URL_TOKEN?.trim()) {
+    fail('HOMEBRIDGE_EVENTS_URL_TOKEN is for the single default agent. With an "agents" list, give each agent its own "urlTokenEnv".');
+  }
   if (config.http && config.http.agents.size === 0) {
     if (!token || token.length < 16) {
       fail(`--http needs HOMEBRIDGE_EVENTS_TOKEN set to ${tokenHelp}, or an "agents" list in the config file.`);
@@ -271,7 +278,7 @@ function parseWake(raw: unknown, where: string, env: NodeJS.ProcessEnv, configPa
   const unknown = Object.keys(rest);
   if (unknown.length) fail(`${at}: unknown key "${unknown[0]}". Valid keys: type, url, tokenEnv, secretEnv, agentId, sessionKey, watches.`);
   if (!WAKE_TYPES.includes(type as (typeof WAKE_TYPES)[number])) fail(`${at}.type must be one of: ${WAKE_TYPES.join(', ')}.`);
-  if (typeof url !== 'string' || !/^https?:\/\/\S+$/.test(url)) fail(`${at}.url must be an http:// or https:// URL.`);
+  if (typeof url !== 'string' || !/^https?:\/\/\S+$/.test(url) || !URL.canParse(url)) fail(`${at}.url must be an http:// or https:// URL.`);
   const secretFrom = (name: unknown, key: string): string | undefined => {
     if (name === undefined) return undefined;
     if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) fail(`${at}.${key} must be the NAME of an environment variable (secrets never go in the file).`);
@@ -296,15 +303,17 @@ function parseWake(raw: unknown, where: string, env: NodeJS.ProcessEnv, configPa
   return { target: { type: 'webhook', url, ...(token ? { token } : {}), ...(secret ? { secret } : {}) }, watches: fixed };
 }
 
-/** KEY=VALUE lines; `#` comments, blank lines and an optional `export ` prefix are allowed, and values may be quoted. */
+/** KEY=VALUE lines; `#` comments (whole-line or after a value), blank lines and an optional `export ` prefix are allowed, and values may be quoted. */
 function parseEnvFile(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of text.split(/\r?\n/)) {
     const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
     if (!m) continue;
     let value = m[2]!;
-    const quoted = /^(['"])(.*)\1$/.exec(value);
+    // A quoted value may be followed by a comment; an unquoted one ends at " #".
+    const quoted = /^(['"])(.*?)\1\s*(?:#.*)?$/.exec(value);
     if (quoted) value = quoted[2]!;
+    else value = value.replace(/\s+#.*$/, '');
     out[m[1]!] = value;
   }
   return out;

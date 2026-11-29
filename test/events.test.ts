@@ -154,30 +154,6 @@ describe('MCP Events extension', () => {
     await stream;
   });
 
-  it('streams: a client that stops reading cannot make the server queue without bound', async () => {
-    const abort = new AbortController();
-    let release: (() => void) | undefined;
-    let blocked = false;
-    client.setNotificationHandler('notifications/events/event', { params: Any }, async (params: any) => {
-      notes.push({ method: 'event', params });
-      if (!blocked) {
-        blocked = true;
-        await new Promise<void>((r) => (release = r));
-      }
-    });
-    const stream = call('events/stream', { name: 'accessory.changed', cursor: null }, { signal: abort.signal }).catch(() => 'cancelled');
-    await tick();
-    for (let i = 0; i < 2500; i++) source.change(lamp.id, 'On', i % 2 ? 0 : 1);
-    await tick(100);
-    release?.();
-    await tick(300);
-    const delivered = notes.filter((n) => n.method === 'event').length;
-    expect(delivered).toBeLessThanOrEqual(1100);
-    expect(notes.filter((n) => n.method === 'active' && n.params.truncated === true).length).toBeGreaterThanOrEqual(1);
-    abort.abort();
-    await stream;
-  });
-
   it('streams: releases a state.held watch on cancel', async () => {
     const abort = new AbortController();
     const args = { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600 };

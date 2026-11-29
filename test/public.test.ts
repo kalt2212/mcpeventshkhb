@@ -157,7 +157,33 @@ describe('public mode: reachable by cloud-hosted agents', () => {
     expect(lamp.values.On).toBe(true);
   });
 
-  it('answers malformed paths and hosts with a client error, not a crash', async () => {
+  it('does not let a Host header dressed up with a path, query or encoding dodge the read-only cap', async () => {
+    const call = async (host: string) =>
+      rawPost(
+        `${base}/mcp`,
+        { accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', authorization: `Bearer ${TOKENS.gpt}`, host },
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_accessory', arguments: { accessory: 'Desk Lamp', characteristic: 'On', value: true } } }),
+      );
+    for (const host of ['casa.example.com:', 'c%61sa.example.com', 'casa.example.com/x', 'casa.example.com?x', 'casa.example.com#x', 'casa.example.com\\x', 'casa.example.com.', 'x@casa.example.com']) {
+      const res = await call(host);
+      expect(res.body, host).not.toMatch(/Done\./);
+      expect(lamp.values.On, host).toBe(0);
+    }
+  });
+
+  it('treats a request that came through a proxy as coming from the internet, whatever Host it carries', async () => {
+    for (const header of ['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host']) {
+      const res = await rawPost(
+        `${base}/mcp`,
+        { accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', authorization: `Bearer ${TOKENS.gpt}`, host: 'localhost', [header]: '203.0.113.9' },
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_accessory', arguments: { accessory: 'Desk Lamp', characteristic: 'On', value: true } } }),
+      );
+      expect(res.body, header).toMatch(/read-only/);
+    }
+    expect(lamp.values.On).toBe(0);
+  });
+
+  it('answers malformed paths with a client error, not a crash', async () => {
     expect((await post(`${base}/mcp/%E0%A4%A`)).status).toBe(401);
     expect((await post(`${base}/mcp/%%%`)).status).toBe(401);
   });

@@ -103,7 +103,7 @@ export function buildServer(hub: Hub, opts: BuildOptions): McpServer {
       timeoutSeconds: z.number().int().min(1).max(300).optional().describe('Default 60.'),
       after: z.string().optional().describe('"next" from your previous result, so nothing in between is missed.'),
     },
-    (args, signal) => waitForEvent(hub, args, signal),
+    (args, signal) => waitForEvent(hub, args, signal, agent.name),
   );
   tool(
     'claim_event',

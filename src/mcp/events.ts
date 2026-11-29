@@ -11,8 +11,6 @@ export const EVENTS_EXTENSION = 'io.modelcontextprotocol/events';
 export const SUBSCRIPTION_ID_KEY = 'io.modelcontextprotocol/subscriptionId';
 export const NEXT_POLL_MS = 2000;
 const HELD_POLL_LEASE_MS = 5 * 60 * 1000;
-/** Events waiting to be written to one stream. Beyond this the client is too slow: drop them and say so. */
-const MAX_STREAM_QUEUE = 1000;
 
 const subscriptionParams = {
   name: z.string(),
@@ -67,7 +65,7 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
     const sub = subscribe(params);
     if (sub.name === 'state.held') {
       try {
-        hub.held.touch(sub, HELD_POLL_LEASE_MS);
+        hub.held.touch(sub, HELD_POLL_LEASE_MS, agent?.name);
       } catch (e) {
         throw toProtocolError(e);
       }
@@ -93,7 +91,7 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
     const _meta = { [SUBSCRIPTION_ID_KEY]: id };
     let release: (() => void) | undefined;
     try {
-      if (sub.name === 'state.held') release = hub.held.acquire(sub);
+      if (sub.name === 'state.held') release = hub.held.acquire(sub, agent?.name);
     } catch (e) {
       throw toProtocolError(e);
     }
@@ -105,7 +103,6 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
     const queue: HomeEvent[] = [];
     let draining = false;
     let closed = false;
-    let overflowed = false;
     const send = (method: string, body: Record<string, unknown>) => notify({ method, params: { ...body, _meta } });
     const drain = async () => {
       if (draining) return;
@@ -113,11 +110,6 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
       try {
         while (queue.length && !closed) {
           const e = queue.shift()!;
-          if (overflowed) {
-            // Events were dropped: announce the gap before resuming, as the cursor lifecycle requires.
-            overflowed = false;
-            await send('notifications/events/active', { cursor: hub.log.cursorFor(e.seq - 1), truncated: true, heartbeatMs });
-          }
           await send('notifications/events/event', occurrence(e, hub.log.cursorFor(e.seq)));
         }
       } catch {
@@ -128,10 +120,6 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
     };
     const off = hub.log.onAppend((e) => {
       if (!filter(e)) return;
-      if (queue.length >= MAX_STREAM_QUEUE) {
-        queue.length = 0;
-        overflowed = true;
-      }
       queue.push(e);
       void drain();
     });

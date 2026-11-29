@@ -110,10 +110,11 @@ export async function waitForEvent(
   hub: Hub,
   args: { event: string; arguments?: unknown; timeoutSeconds?: number; after?: string },
   signal?: AbortSignal,
+  owner?: string,
 ): Promise<string> {
   const sub = hub.subscription(args.event, args.arguments);
   const seconds = Math.min(Math.max(args.timeoutSeconds ?? 60, 1), 300);
-  const r = await hub.waitFor(sub, seconds * 1000, signal, args.after);
+  const r = await hub.waitFor(sub, seconds * 1000, signal, args.after, owner);
   const missed = r.truncated ? { missed: 'Some older events were no longer available; call recent_events to check what happened.' } : {};
   if (!r.event) {
     const notice = hub.staleNotice();

@@ -15,10 +15,15 @@ export type FailureReason = 'connection_refused' | 'timeout' | 'tls_error' | 'ht
 
 /** A delivery failure reduced to a category, so a callback URL can never be used as a response oracle. */
 export class DeliveryError extends Error {
+  /** True when the failure happened after the connection was established, so the request may have been received. */
+  afterConnect = false;
   constructor(public readonly reason: FailureReason) {
     super(reason);
   }
 }
+
+/** A host with many addresses must not turn one delivery into many connection attempts. */
+const MAX_ADDRESSES_TRIED = 3;
 
 export interface PostResult {
   status: number;
@@ -151,11 +156,12 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
     // A host can have several addresses (IPv4 and IPv6). All were checked above; try them in order,
     // and move to the next only when nothing answered, so a response is never requested twice.
     let unreachable: DeliveryError | undefined;
-    for (const target of addresses) {
+    for (const target of addresses.slice(0, MAX_ADDRESSES_TRIED)) {
       try {
         return await connect(target);
       } catch (e) {
-        if (!(e instanceof DeliveryError) || e.reason !== 'connection_refused') throw e;
+        // Only when the connection was never established: once the request may have been sent, it must not be sent again elsewhere.
+        if (!(e instanceof DeliveryError) || e.reason !== 'connection_refused' || e.afterConnect) throw e;
         unreachable = e;
       }
     }
@@ -200,13 +206,17 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
           res.on('error', () => fail(new DeliveryError('connection_refused')));
         },
       );
+      let established = false;
+      req.on('socket', (socket) => socket.once('secureConnect', () => (established = true)));
       req.on('timeout', () => req.destroy(new DeliveryError('timeout')));
       req.on('error', (e: NodeJS.ErrnoException) => {
         if (e instanceof DeliveryError) return fail(e);
         const code = e.code ?? '';
         if (/CERT|TLS|SSL|ERR_TLS|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code)) return fail(new DeliveryError('tls_error'));
         if (code === 'ETIMEDOUT') return fail(new DeliveryError('timeout'));
-        fail(new DeliveryError('connection_refused'));
+        const refused = new DeliveryError('connection_refused');
+        refused.afterConnect = established;
+        fail(refused);
       });
       req.end(body);
      });
@@ -371,15 +381,19 @@ export class WebhookManager {
     if (held >= this.maxPerAgent) {
       throw new EventsError(ERR.ResourceExhausted, `Agent "${agent.name}" already has ${this.maxPerAgent} webhook subscriptions.`, { limit: 'subscriptions', max: this.maxPerAgent });
     }
+    // Take the held watch first: if the quota is full there is no point contacting the endpoint.
+    const release = sub.name === 'state.held' ? this.hub.held.acquire(sub, agent.name) : undefined;
     const verification = this.verify(id, url, key);
     this.pending.set(id, { agent: agent.name, done: verification });
     try {
       await verification;
+    } catch (e) {
+      release?.();
+      throw e;
     } finally {
       this.pending.delete(id);
     }
 
-    const release = sub.name === 'state.held' ? this.hub.held.acquire(sub) : undefined;
     const entry: WebhookSub = {
       id,
       agent: agent.name,

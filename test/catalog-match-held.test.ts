@@ -217,6 +217,17 @@ describe('HeldWatches', () => {
     expect(emitted).toEqual([]);
   });
 
+  it('gives each owner its own quota, so one agent cannot use up everyone\'s held watches', () => {
+    const distinct = (n: number) => ({ ...sub, forSeconds: 1000 + n });
+    for (let i = 0; i < 50; i++) held.touch(distinct(i), 300_000, 'greedy');
+    expect(codeOf(() => held.touch(distinct(50), 300_000, 'greedy'))).toBe(ERR.ResourceExhausted);
+    expect(() => held.acquire(distinct(60), 'polite')).not.toThrow();
+    // Asking again for one it already holds is not a new watch.
+    expect(() => held.touch(distinct(3), 300_000, 'greedy')).not.toThrow();
+    vi.advanceTimersByTime(300_001);
+    expect(() => held.touch(distinct(50), 300_000, 'greedy')).not.toThrow();
+  });
+
   it('rejects a watch on an unknown accessory', () => {
     expect(codeOf(() => held.acquire({ ...sub, accessory: 'Nope' }))).toBe(ERR.NotFound);
   });

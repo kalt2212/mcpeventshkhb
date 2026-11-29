@@ -60,7 +60,7 @@ export function createWakeSender(target: WakeTarget, opts: WakeOptions = {}): (c
     }
   })();
 
-  const build = (content: string, meta: Record<string, string>): { body: string; headers: Record<string, string> } => {
+  const build = (content: string, meta: Record<string, string>, messageId: string): { body: string; headers: Record<string, string> } => {
     const text = wakeText(content, meta);
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (target.type === 'openclaw') {
@@ -84,7 +84,7 @@ export function createWakeSender(target: WakeTarget, opts: WakeOptions = {}): (c
     });
     if (target.type === 'webhook' && target.token) headers.authorization = `Bearer ${target.token}`;
     if (target.secret) {
-      const id = meta.event_id ? `${meta.event_id}.${meta.watch_id ?? ''}` : `msg_${randomBytes(9).toString('base64url')}`;
+      const id = messageId;
       const timestamp = String(Math.floor(now() / 1000));
       const signature = `v1,${createHmac('sha256', signingKey(target.secret)).update(`${id}.${timestamp}.${body}`).digest('base64')}`;
       // The same signature under both spellings: Standard Webhooks (webhook-*) and its Svix predecessor (svix-*),
@@ -101,16 +101,18 @@ export function createWakeSender(target: WakeTarget, opts: WakeOptions = {}): (c
     return { headers, body };
   };
 
-  const attempt = async (content: string, meta: Record<string, string>, n: number): Promise<void> => {
-    // Re-sign on every attempt: receivers reject a timestamp that is more than a few minutes old.
-    const { headers, body } = build(content, meta);
+  const attempt = async (content: string, meta: Record<string, string>, messageId: string, n: number): Promise<void> => {
+    // Re-sign on every attempt (receivers reject an old timestamp) but keep the id, so a retry is recognisable as one.
+    const { headers, body } = build(content, meta, messageId);
     let problem: string;
     try {
       const res = await doFetch(target.url, { method: 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+      // Nothing in the answer is needed; release the connection.
+      void res.body?.cancel().catch(() => {});
       if (res.status >= 200 && res.status < 300) return;
       problem = `HTTP ${res.status}`;
-      // The receiver understood and said no; repeating the same request will not change that.
-      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+      // The receiver understood and said no (or pointed elsewhere, which is never followed); repeating will not change that.
+      if (res.status >= 300 && res.status < 500 && res.status !== 408 && res.status !== 429) {
         log(`wake-up to ${where} (${target.type}) was rejected with ${problem}; check the URL and the token or secret`);
         return;
       }
@@ -122,11 +124,13 @@ export function createWakeSender(target: WakeTarget, opts: WakeOptions = {}): (c
       log(`wake-up to ${where} (${target.type}) failed after ${n + 1} attempts: ${problem}`);
       return;
     }
-    const t = setTimeout(() => void attempt(content, meta, n + 1), delay);
+    const t = setTimeout(() => void attempt(content, meta, messageId, n + 1), delay);
     t.unref?.();
   };
 
   return (content, meta) => {
-    void attempt(content, meta, 0);
+    // The same event on the same watch always gets the same id, so a receiver can drop duplicates.
+    const messageId = meta.event_id ? `${meta.event_id}.${meta.watch_id ?? ''}` : `msg_${randomBytes(9).toString('base64url')}`;
+    void attempt(content, meta, messageId, 0);
   };
 }

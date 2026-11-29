@@ -21,11 +21,11 @@ export interface WakeEvent {
 export type Subscribe = (event: string, args: unknown, onEvent: (e: WakeEvent) => void, onLost?: (reason: string) => void) => Promise<() => void>;
 
 /** Subscribes against the hub in this process. */
-export function hubSubscribe(hub: Hub): Subscribe {
+export function hubSubscribe(hub: Hub, owner?: string): Subscribe {
   return async (event, args, onEvent) => {
     const sub = hub.subscription(event, args);
     // state.held needs a live timer for as long as someone is watching.
-    const release = sub.name === 'state.held' ? hub.held.acquire(sub) : undefined;
+    const release = sub.name === 'state.held' ? hub.held.acquire(sub, owner) : undefined;
     const off = hub.log.onAppend((e) => {
       if (matches(e, sub)) onEvent(e);
     });
@@ -292,6 +292,10 @@ export async function watchEvent(bridge: ChannelBridge, input: WatchInput, now =
 }
 
 export function unwatchEvent(bridge: ChannelBridge, args: { id: string }): string {
+  // Watches from the configuration are the owner's (often safety alerts); an agent only removes its own.
+  if (bridge.list().some((w) => w.id === args.id && w.source === 'config')) {
+    throw new EventsError(ERR.Forbidden, `Watch ${args.id} was set by the owner in the configuration and cannot be removed by an agent.`);
+  }
   if (bridge.remove(args.id)) return `Removed ${args.id}.`;
   const ids = bridge.list().map((w) => w.id);
   throw new EventsError(ERR.NotFound, `No watch "${args.id}". Current watches: ${ids.join(', ') || 'none'}.`, { kind: 'subscription' });

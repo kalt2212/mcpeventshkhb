@@ -32,9 +32,36 @@ export interface HttpOptions {
   webhooks?: WebhookManager;
   /** Agent name → the bridge that wakes that agent through its own host. Those agents get the watch tools. */
   channels?: Map<string, ChannelBridge>;
+  /**
+   * How long a response may wait for a client that is not reading. After that the connection is
+   * closed, so events are not held in memory for it without limit; an events stream is resumed by
+   * the client from its cursor.
+   */
+  maxStallMs?: number;
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
+const DEFAULT_MAX_STALL_MS = 15_000;
+
+/** Headers a reverse proxy or tunnel adds. A request carrying one did not originate on this machine. */
+const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'via'];
+
+/**
+ * The hostname of a Host header, or undefined when it is anything but a plain
+ * host with an optional port. One parser decides both "is this host allowed"
+ * and "is this the public hostname", so a header dressed up with a path, a
+ * query or percent-encoding cannot be read differently by the two.
+ */
+export function plainHost(header: string | undefined): string | undefined {
+  if (!header || !/^[A-Za-z0-9.-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/.test(header)) return undefined;
+  try {
+    const url = new URL(`http://${header}`);
+    if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) return undefined;
+    return url.hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return undefined;
+  }
+}
 
 /** Finds the agent for a credential without leaking, through timing, how close a wrong one was. */
 function match(given: string, agents: Map<string, Agent>, prefix: string): Agent | undefined {
@@ -86,13 +113,17 @@ function authenticate(req: IncomingMessage, opts: HttpOptions, publicMode: boole
 export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
   const log = opts.log ?? (() => {});
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(opts.host);
-  const publicHosts = opts.publicHosts ?? [];
+  const maxStallMs = opts.maxStallMs ?? DEFAULT_MAX_STALL_MS;
+  const publicHosts = (opts.publicHosts ?? []).map((h) => h.toLowerCase());
   const publicMode = publicHosts.length > 0;
   const allowedHosts = [...localhostAllowedHostnames(), ...publicHosts];
   const handler = createMcpHandler((ctx) => {
-    const agent = (ctx.authInfo?.extra as { agent?: Agent } | undefined)?.agent;
+    const extra = ctx.authInfo?.extra as { agent?: Agent; capped?: boolean } | undefined;
+    const agent = extra?.agent;
     if (!agent) throw new Error('request reached the MCP handler without an authenticated agent');
-    const channel = opts.channels?.get(agent.name);
+    // A capped caller from the internet gets no watch tools: a note it wrote would later be shown to
+    // the real agent as that agent's own reminder, and it could remove the watches the agent relies on.
+    const channel = extra?.capped ? undefined : opts.channels?.get(agent.name);
     return buildServer(hub, { version: opts.version, agent, ...(opts.webhooks ? { webhooks: opts.webhooks } : {}), ...(channel ? { channel, wakeStyle: 'message' as const } : {}) });
   });
 
@@ -113,9 +144,18 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     }
     // Anything that comes in from the internet is read-only unless the owner said otherwise for that agent:
     // by URL credential, or under one of the public hostnames whatever the credential.
-    const hostname = (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
-    const fromInternet = auth.viaUrl || publicHosts.includes(hostname);
-    const agent: Agent = fromInternet && !auth.agent.cloudControl ? { ...auth.agent, role: 'read' } : auth.agent;
+    const hostname = plainHost(req.headers.host);
+    if (hostname === undefined) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Malformed Host header.' }));
+      return;
+    }
+    // A tunnel or proxy that rewrites Host would make internet traffic look local, so in public mode the
+    // headers such proxies add count too.
+    const proxied = publicMode && PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
+    const fromInternet = auth.viaUrl || publicHosts.includes(hostname) || proxied;
+    const capped = fromInternet && !auth.agent.cloudControl;
+    const agent: Agent = capped ? { ...auth.agent, role: 'read' } : auth.agent;
     const abort = new AbortController();
     res.on('close', () => abort.abort());
 
@@ -176,7 +216,7 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     const response =
       rejected ??
       (await handler.fetch(request, {
-        authInfo: { token: 'redacted', clientId: agent.name, scopes: [agent.role], extra: { agent } },
+        authInfo: { token: 'redacted', clientId: agent.name, scopes: [agent.role], extra: { agent, capped } },
       }));
     res.writeHead(response.status, Object.fromEntries(response.headers));
     if (!response.body) {
@@ -188,7 +228,30 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     // events/stream (and its listeners, heartbeat and held watch) is released.
     res.on('close', () => out.destroy());
     out.on('error', () => {});
-    out.pipe(res);
+    // A client that stops reading must not make the server hold its events in memory without limit.
+    // While the socket is full nothing more is taken from the response, so what waits is bounded by
+    // time: if the client has not caught up within maxStallMs, the connection is closed.
+    let stalled: ReturnType<typeof setTimeout> | undefined;
+    const caughtUp = () => {
+      if (stalled) clearTimeout(stalled);
+      stalled = undefined;
+    };
+    out.on('data', (chunk: Buffer) => {
+      if (res.write(chunk)) return;
+      out.pause();
+      stalled = setTimeout(() => {
+        log(`closing a response for agent "${agent.name}": the client stopped reading`);
+        out.destroy();
+        res.destroy();
+      }, maxStallMs);
+      stalled.unref?.();
+      res.once('drain', () => {
+        caughtUp();
+        out.resume();
+      });
+    });
+    out.on('end', () => res.end());
+    res.on('close', caughtUp);
   };
 
   const server = createServer((req, res) => {

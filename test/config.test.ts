@@ -95,6 +95,8 @@ describe('loadConfig', () => {
     expect([...loadConfig(['--http', '--public-host', 'casa.example.com'], single).http!.urlTokens.keys()]).toEqual(['z'.repeat(40)]);
     expect(messageOf(() => loadConfig(['--http', '--public-host', 'casa.example.com'], { ...token, HOMEBRIDGE_EVENTS_URL_TOKEN: 'x'.repeat(40) }))).toMatch(/different secret/);
     expect(messageOf(() => loadConfig(['--http'], single))).toMatch(/only applies together with --public-host/);
+    const ignored = () => loadConfig(['--http', '--public-host', 'casa.example.com', '--config', 'c.json'], { ...both, HOMEBRIDGE_EVENTS_URL_TOKEN: 'z'.repeat(40) }, file(JSON.stringify({ agents })));
+    expect(messageOf(ignored)).toMatch(/HOMEBRIDGE_EVENTS_URL_TOKEN is for the single default agent/);
   });
   it('reads how to wake each agent, with secrets taken from the environment', () => {
     const agents = [
@@ -116,6 +118,7 @@ describe('loadConfig', () => {
     expect(bad({ type: 'openclaw', url: 'http://x' })).toMatch(/needs "tokenEnv"/);
     expect(bad({ type: 'hermes', url: 'http://x' })).toMatch(/needs "secretEnv"/);
     expect(bad({ type: 'openclaw', url: 'ftp://x', tokenEnv: 'CLAW_HOOK' })).toMatch(/url must be an http/);
+    expect(bad({ type: 'openclaw', url: 'http://[', tokenEnv: 'CLAW_HOOK' })).toMatch(/url must be an http/);
     expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'the actual token' })).toMatch(/NAME of an environment variable/);
     expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'CLAW_HOOK' }, { CLAW_HOOK: undefined })).toMatch(/CLAW_HOOK is not set/);
     expect(bad({ type: 'openclaw', url: 'http://x', tokenEnv: 'CLAW_HOOK', token: 'inline' })).toMatch(/unknown key "token"/);
@@ -131,6 +134,10 @@ describe('loadConfig', () => {
     // The real environment wins over the file.
     expect(loadConfig(['--env-file', 'casa.env'], { HOMEBRIDGE_USERNAME: 'other' }, read).username).toBe('other');
     expect(messageOf(() => loadConfig(['--env-file', 'nope.env'], {}, read))).toMatch(/Could not read env file nope\.env/);
+    // Comments after a value, a variable that is set but empty, and a second file.
+    files['b.env'] = ['HOMEBRIDGE_URL=http://second:8581   # the one upstairs', 'HOMEBRIDGE_USERNAME="quoted" # trailing', "HOMEBRIDGE_PASSWORD=has#hash"].join('\n');
+    const b = loadConfig(['--env-file', 'casa.env', '--env-file', 'b.env'], { HOMEBRIDGE_USERNAME: '' }, read);
+    expect(b).toMatchObject({ url: 'http://second:8581', username: 'quoted', password: 'has#hash' });
     expect(messageOf(() => loadConfig(['--env-file'], {}, read))).toMatch(/--env-file needs a value/);
   });
   it('can turn the channel off for hosts that would never deliver its events', () => {
@@ -144,5 +151,6 @@ describe('loadConfig', () => {
     expect(messageOf(() => loadConfig(['--connect', 'http://x/mcp'], {}))).toMatch(/needs HOMEBRIDGE_EVENTS_TOKEN/);
     expect(messageOf(() => loadConfig(['--connect', 'localhost:8765'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(20) }))).toMatch(/must be an http/);
     expect(messageOf(() => loadConfig(['--connect', 'http://x/mcp', '--http'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(20) }))).toMatch(/cannot be combined/);
+    expect(messageOf(() => loadConfig(['--connect', 'http://x/mcp', '--no-channel'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(20) }))).toMatch(/--no-channel does not apply to --connect/);
   });
 });
