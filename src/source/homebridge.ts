@@ -225,6 +225,8 @@ export class HomebridgeSource implements AccessorySource {
           ...init,
           headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          // Nothing that carries a credential is sent on to another address.
+          redirect: 'manual',
         });
       } catch (e) {
         throw unreachable(this.base, e);

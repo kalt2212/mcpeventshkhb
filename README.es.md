@@ -191,7 +191,7 @@ Sin `init`, con variables de entorno:
       "command": "homebridge-events-mcp",
       "args": ["--config", "/ruta/a/watches.json", "--state", "/ruta/a/state.json"],
       "env": {
-        "HOMEBRIDGE_URL": "http://192.168.1.10:8581",
+        "HOMEBRIDGE_URL": "http://127.0.0.1:8581",
         "HOMEBRIDGE_USERNAME": "admin",
         "HOMEBRIDGE_PASSWORD": "…"
       }
@@ -282,7 +282,7 @@ O sin servidor compartido, directo por stdio:
       "type": "local",
       "command": ["node", "/ruta/a/mcpeventshkhb/dist/cli.js"],
       "environment": {
-        "HOMEBRIDGE_URL": "http://192.168.1.10:8581",
+        "HOMEBRIDGE_URL": "http://127.0.0.1:8581",
         "HOMEBRIDGE_USERNAME": "admin",
         "HOMEBRIDGE_PASSWORD": "…"
       }
@@ -401,7 +401,7 @@ entorno, así que la configuración va en un fichero con `--env-file`.
 `casa.env`:
 
 ```
-HOMEBRIDGE_URL=http://192.168.1.10:8581
+HOMEBRIDGE_URL=http://127.0.0.1:8581
 HOMEBRIDGE_USERNAME=admin
 HOMEBRIDGE_PASSWORD=…
 ```
