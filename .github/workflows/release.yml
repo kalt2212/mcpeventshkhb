@@ -29,8 +29,6 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Work out the version
         id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(node -p "require('./package.json').version")"
           if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
@@ -38,7 +36,10 @@ jobs:
             exit 1
           fi
           # If this version was already tagged, it was tagged on one commit, and that is the only one it is built from.
-          released="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha 2>/dev/null || true)"
+          # Asked of git itself: no tag gives no lines, and a lookup that fails stops the run here.
+          # An annotated tag has a second line, "^{}", with the commit it points to; it sorts last.
+          refs="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")"
+          released="$(awk 'END { print $1 }' <<<"$refs")"
           if [ -n "$released" ] && [ "$released" != "$GITHUB_SHA" ]; then
             echo "$tag was already released from commit $released; this run is on $GITHUB_SHA." >&2
             echo "To finish that release, run this workflow on the tag $tag. To release this code, raise the version in package.json." >&2
