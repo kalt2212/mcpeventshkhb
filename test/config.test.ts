@@ -54,8 +54,12 @@ describe('loadConfig', () => {
     });
 
     it('are not in question on this machine, nor over https', () => {
-      for (const url of ['http://127.0.0.1:8581', 'http://localhost:8581', 'http://[::1]:8581', 'https://homebridge.example.com']) {
+      for (const url of ['http://127.0.0.1:8581', 'http://127.0.0.2:8581', 'http://127.255.255.254:8581', 'http://localhost:8581', 'http://[::1]:8581', 'https://homebridge.example.com']) {
         expect(loadConfig([], { ...env, HOMEBRIDGE_URL: url }).url, url).toBe(url);
+      }
+      // A name or address that only looks like it is still another machine.
+      for (const url of ['http://127.0.0.1.example.com:8581', 'http://128.0.0.1:8581']) {
+        expect(messageOf(() => loadConfig([], { ...env, HOMEBRIDGE_URL: url })), url).toMatch(/would travel unencrypted/);
       }
     });
 

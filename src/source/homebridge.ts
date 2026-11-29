@@ -196,9 +196,20 @@ export class HomebridgeSource implements AccessorySource {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ username: this.opts.username, password: this.opts.password }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        // A redirect would have the password sent again to wherever it points, which could be plain HTTP.
+        redirect: 'manual',
       });
     } catch (e) {
       throw unreachable(this.base, e);
+    }
+    if (res.status >= 300 && res.status < 400) {
+      let to = '';
+      try {
+        to = ` to ${new URL(res.headers.get('location') ?? '', this.base).origin}`;
+      } catch {
+        // No usable address in the answer: say it without one.
+      }
+      throw new Error(`Homebridge answered the login with a redirect${to} (HTTP ${res.status}), and the password is not sent on to another address. Use the address it redirects to as the Homebridge URL.`);
     }
     if (res.status === 401 || res.status === 403) throw new Error('Homebridge rejected the username or password.');
     if (!res.ok) throw new Error(`Homebridge login failed with HTTP ${res.status}.`);

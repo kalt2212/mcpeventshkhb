@@ -239,3 +239,34 @@ describe('HomebridgeSource over the UI socket', () => {
     expect(changes).toEqual(['Front Door.ContactSensorState 0->1']);
   });
 });
+
+describe('HomebridgeSource signing in', () => {
+  it('does not send the password on to wherever a redirect points', async () => {
+    const { createServer } = await import('node:http');
+    const listen = (handler: Parameters<typeof createServer>[1]) =>
+      new Promise<{ url: string; close: () => void }>((resolve) => {
+        const server = createServer(handler);
+        server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close() }));
+      });
+    let received = 0;
+    const elsewhere = await listen((_req, res) => {
+      received++;
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 't' }));
+    });
+    // 307 keeps the method and the body: a client that follows it posts the password again.
+    const front = await listen((_req, res) => {
+      res.writeHead(307, { location: `${elsewhere.url}/api/auth/login` });
+      res.end();
+    });
+    const source = new HomebridgeSource({ url: front.url, username: 'u', password: 'p' });
+    try {
+      await expect(source.start()).rejects.toThrow(new RegExp(`redirect to ${elsewhere.url} \\(HTTP 307\\), and the password is not sent on`));
+      expect(received).toBe(0);
+    } finally {
+      await source.stop();
+      front.close();
+      elsewhere.close();
+    }
+  });
+});

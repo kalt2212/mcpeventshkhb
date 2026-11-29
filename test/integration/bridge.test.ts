@@ -49,7 +49,7 @@ describe('the bridge when the shared server does not answer', () => {
   it('refuses to send the token unencrypted to another machine unless allowed, and says nothing for this machine', async () => {
     const stderrOf = (url: string, extra: Record<string, string> = {}) =>
       new Promise<string>((resolve) => {
-        const child = spawn('node', [cli, '--connect', url], { env: { ...(process.env as Record<string, string>), HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24), NO_PROXY: '*', no_proxy: '*', ...extra }, stdio: ['pipe', 'ignore', 'pipe'] });
+        const child = spawn('node', [cli, '--connect', url], { env: { ...(process.env as Record<string, string>), HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24), NO_PROXY: '*', no_proxy: '*', HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP: '0', ...extra }, stdio: ['pipe', 'ignore', 'pipe'] });
         let err = '';
         child.stderr.on('data', (c) => (err += c));
         setTimeout(() => child.stdin.end(), 1500);

@@ -203,7 +203,7 @@ Version 0.1, experimental. It builds on two things that can still change: MCP
 Events (SEP-3415, beta) and Claude Code channels (research preview).
 
 Tested end to end against a real Homebridge 2.5 with simulated accessories:
-346 unit tests and 39 integration tests, including a Homebridge restart, three
+347 unit tests and 39 integration tests, including a Homebridge restart, three
 agents with different roles, the packed package installed without development
 dependencies, and the path a new user follows (init, doctor, a watch, a server
 restart, the watch still waking the agent). Not yet run in a real home, and not

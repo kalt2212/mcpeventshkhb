@@ -485,6 +485,13 @@ Lo que debes saber:
   contrario: que sea igual al `eventId`. Para el agente de ChatGPT, pon
   `"webhookId": "event"` en su entrada de `agents` (o `--webhook-id event` si
   solo hay un agente).
+- **Eventos omitidos.** Un destino recibe como mucho 6 eventos corrientes por
+  minuto (los de seguridad tienen margen propio), también cuando se reanuda
+  tras una suspensión. Lo que no se envía se avisa, como pide la
+  especificación, con un sobre `gap` o con `truncated: true` al renovar; no se
+  reenvía más tarde por webhook. Quien lo necesite completo lo pide con
+  `events/poll` desde el cursor de esa respuesta, a su ritmo, o vuelve a leer
+  el estado con las herramientas.
 - **No está probado contra ChatGPT ni Grok reales.** Está construido según su
   documentación. El modo webhook, que es el que usa ChatGPT, sí está probado
   contra un cliente real de terceros (Mastra): suscripción por la URL con

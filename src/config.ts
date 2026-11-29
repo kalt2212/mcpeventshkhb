@@ -97,7 +97,9 @@ export class ConfigError extends Error {}
 export function plainHttpTo(url: string): string | undefined {
   try {
     const u = new URL(url);
-    return u.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) ? u.origin : undefined;
+    // The whole of 127.0.0.0/8 is this machine, not only 127.0.0.1.
+    const local = u.hostname === 'localhost' || u.hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(u.hostname);
+    return u.protocol === 'http:' && !local ? u.origin : undefined;
   } catch {
     return undefined;
   }

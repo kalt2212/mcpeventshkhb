@@ -324,6 +324,13 @@ describe('WebhookManager', () => {
     const replayed = await subscribe(alice, { name: 'accessory.changed', cursor: from });
     expect(replayed.deliveryStatus).toMatchObject({ active: false });
     expect(replayed.truncated).toBe(true);
+    // What the limit kept out of the replay is not pushed later. It is still there to be fetched: the
+    // cursor in the answer is where the replay started, and reading from it (events/poll) returns every
+    // one of them: eight, two more than the limit let through (the first of the nine writes set the value
+    // the door already had).
+    const all = hub.log.read(replayed.cursor as string, { filter: (e) => e.name === 'accessory.changed' && e.data.accessoryId === door.id, maxEvents: 50 });
+    expect(all.truncated).toBe(false);
+    expect(all.events).toHaveLength(8);
   });
 
   it('a retry that was waiting when deliveries were suspended does not fire later on its own', async () => {
