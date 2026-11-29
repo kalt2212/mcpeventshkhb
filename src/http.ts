@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { ReadableStream } from 'node:stream/web';
 import { createMcpHandler, hostHeaderValidationResponse, localhostAllowedHostnames } from '@modelcontextprotocol/server';
@@ -63,13 +63,15 @@ export function plainHost(header: string | undefined): string | undefined {
   }
 }
 
+/** SHA-256 digests have a fixed length, so comparing them with timingSafeEqual leaks nothing about a credential's length. */
+const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest();
+
 /** Finds the agent for a credential without leaking, through timing, how close a wrong one was. */
 function match(given: string, agents: Map<string, Agent>, prefix: string): Agent | undefined {
-  const got = Buffer.from(given);
+  const got = digest(given);
   let found: Agent | undefined;
   for (const [token, agent] of agents) {
-    const expected = Buffer.from(`${prefix}${token}`);
-    if (got.length === expected.length && timingSafeEqual(got, expected)) found = agent;
+    if (timingSafeEqual(got, digest(`${prefix}${token}`))) found = agent;
   }
   return found;
 }
@@ -150,9 +152,10 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
       res.end(JSON.stringify({ error: 'Malformed Host header.' }));
       return;
     }
-    // A tunnel or proxy that rewrites Host would make internet traffic look local, so in public mode the
-    // headers such proxies add count too.
-    const proxied = publicMode && PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
+    // A tunnel or proxy that rewrites Host would make internet traffic look local, so the headers such
+    // proxies add count as external whether or not public mode is on: a request that went through one
+    // did not originate on this machine.
+    const proxied = PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
     const fromInternet = auth.viaUrl || publicHosts.includes(hostname) || proxied;
     const capped = fromInternet && !auth.agent.cloudControl;
     // Capped, it is also a separate account: nothing it holds or cancels is the real agent's.
