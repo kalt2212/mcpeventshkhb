@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { McpServer, Server } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { buildBridgeServer, redact, RemoteHome } from './bridge.js';
-import { ChannelBridge, hubSubscribe, type Subscribe, type WatchInput } from './channel.js';
+import { addFixedWatches, ChannelBridge, hubSubscribe, type Subscribe, type WatchInput } from './channel.js';
 import { ConfigError, loadConfig, USAGE, type Config } from './config.js';
 import { doctor, DOCTOR_USAGE, report } from './doctor.js';
 import { EventEngine } from './engine.js';
@@ -58,29 +58,10 @@ async function serveChannelStdio(server: McpServer | Server, onClose: () => void
   await server.connect(transport);
 }
 
-/** Adds the watches from the config file, retrying the ones that cannot be validated yet. */
+/** Adds the watches from the config file, retrying the ones that cannot be created yet. */
 function configWatches(channel: ChannelBridge, watches: WatchInput[], onRetry: (retry: () => void) => void): void {
-  let pending = [...watches];
-  let running = false;
-  const attempt = async () => {
-    if (running) return;
-    running = true;
-    const failed: WatchInput[] = [];
-    for (const w of pending) {
-      try {
-        await channel.add(w, 'config');
-      } catch (e) {
-        log(`watch not active yet (${w.event}): ${e instanceof Error ? e.message : String(e)}`);
-        failed.push(w);
-      }
-    }
-    pending = failed;
-    running = false;
-  };
-  void attempt();
-  onRetry(() => {
-    if (pending.length) void attempt();
-  });
+  const fixed = addFixedWatches(channel, watches, { log });
+  onRetry(fixed.retry);
 }
 
 /**
@@ -184,7 +165,7 @@ async function main(): Promise<void> {
     const { host, agents, urlTokens, publicHosts, wake } = config.http;
     const channels = new Map<string, ChannelBridge>();
     for (const [name, w] of wake) {
-      const channel = new ChannelBridge({ subscribe: hubSubscribe(hub, name), send: createWakeSender(w.target, { log }), ...(state ? { store: state.for(name) } : {}) });
+      const channel = new ChannelBridge({ subscribe: hubSubscribe(hub, name), send: createWakeSender(w.target, { log, sender: name }), ...(state ? { store: state.for(name) } : {}) });
       channels.set(name, channel);
       configWatches(channel, w.watches, (retry) => source.on('status', (s) => s.connected && retry()));
       restoreWatches(channel, name, () => source.connected, (retry) => source.on('status', retry));
@@ -226,11 +207,14 @@ async function main(): Promise<void> {
 async function runBridge(config: Config, state: StateFile | undefined): Promise<void> {
   const { url, token } = config.bridge!;
   const remote = new RemoteHome({ url, token, version: version(), log });
-  try {
-    await remote.connect();
-  } catch (e) {
-    log(`${e instanceof Error ? e.message : String(e)} Will keep trying when tools are used.`);
+  const target = new URL(url);
+  if (target.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)) {
+    log(`WARNING: connecting to ${redact(url)} over plain HTTP. This agent's token travels unencrypted; only do this on a network you trust, or use an https:// address.`);
   }
+  // The agent's host is waiting for this process to answer on stdio, so a shared server that is slow
+  // to answer, or accepts the connection and then says nothing, must not hold that up.
+  const first = remote.connect().catch((e: unknown) => log(`${e instanceof Error ? e.message : String(e)} Will keep trying when tools are used.`));
+  await Promise.race([first, new Promise((r) => setTimeout(r, 3000))]);
 
   const servers = new Set<McpServer | Server>();
   const subscribe: Subscribe = remote.subscribe;

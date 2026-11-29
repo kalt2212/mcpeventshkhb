@@ -31,14 +31,23 @@ describe('Attribution', () => {
   });
   it('one agent withdrawing its failed write does not erase another agent\'s record', () => {
     const a = new Attribution(10_000, () => 0);
+    const withdrawAlice = a.record('lamp', 'On', 1, 'alice');
     a.record('lamp', 'On', 1, 'bob');
-    a.forget('lamp', 'On', 'alice');
+    withdrawAlice();
     expect(a.causedBy('lamp', 'On', 1)).toBe('bob');
+  });
+  it('withdrawing an earlier write does not erase a later one by the same agent', () => {
+    const a = new Attribution(10_000, () => 0);
+    const first = a.record('lamp', 'Brightness', 20, 'alice');
+    a.record('lamp', 'Brightness', 40, 'alice');
+    // The first call fails after the second was made.
+    first();
+    expect(a.causedBy('lamp', 'Brightness', 40)).toBe('alice');
   });
   it('can be withdrawn', () => {
     const a = new Attribution(10_000, () => 0);
-    a.record('lamp', 'On', 1, 'alice');
-    a.forget('lamp', 'On');
+    const withdraw = a.record('lamp', 'On', 1, 'alice');
+    withdraw();
     expect(a.causedBy('lamp', 'On', 1)).toBeUndefined();
   });
   it('forgets after the window', () => {

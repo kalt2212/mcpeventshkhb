@@ -250,7 +250,9 @@ describe('public mode: reachable by cloud-hosted agents', () => {
     const delivery = received.find((r) => !r.body.type)!;
     expect(delivery.signatureOk).toBe(true);
     expect(delivery.headers['x-mcp-subscription-id']).toBe(sub.id);
-    expect(delivery.headers['webhook-id']).toBe(delivery.body.eventId);
+    // The message id is the delivery's own; the event is identified in the body.
+    expect(delivery.headers['webhook-id']).toMatch(/^msg_[A-Za-z0-9_-]{16,}$/);
+    expect(delivery.body.eventId).toMatch(/-\d+$/);
     expect(delivery.body).toMatchObject({ name: 'sensor.triggered', data: { summary: 'Front Door: contact opened' } });
 
     await gpt.request({ method: 'events/unsubscribe', params: { name: 'sensor.triggered', arguments: { accessory: 'Front Door' }, delivery: { url: receiverUrl } } }, Any);

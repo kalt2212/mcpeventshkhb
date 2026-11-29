@@ -12,6 +12,9 @@ const NO_TIMEOUT = 2 ** 31 - 1;
 /** Errors that mean "this subscription is wrong", as opposed to "the server is away". */
 const FATAL = new Set<number>([ERR.InvalidParams, ERR.NotFound, ERR.Forbidden, ERR.ResourceExhausted, ERR.Unsupported]);
 
+/** How often the shared server is asked to show that a quiet stream is still alive. */
+const HEARTBEAT_MS = 15_000;
+
 export interface BridgeOptions {
   url: string;
   token: string;
@@ -19,6 +22,8 @@ export interface BridgeOptions {
   log?: (message: string) => void;
   /** Bounds for the wait before reopening a dropped stream. */
   reconnectMs?: [number, number];
+  /** Heartbeat to ask of the shared server; a stream silent for two and a half of them is reopened. */
+  heartbeatMs?: number;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -47,11 +52,13 @@ export class RemoteHome {
   private connecting?: Promise<Client>;
   private readonly log: (message: string) => void;
   private readonly reconnectMs: [number, number];
+  private readonly heartbeatMs: number;
   instructions = '';
 
   constructor(private readonly opts: BridgeOptions) {
     this.log = opts.log ?? (() => {});
     this.reconnectMs = opts.reconnectMs ?? [1000, 3000];
+    this.heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
   }
 
   private async open(): Promise<Client> {
@@ -63,7 +70,9 @@ export class RemoteHome {
       await client.connect(transport);
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
-      if (/401|unauthori[sz]ed/i.test(text)) {
+      // The SDK reports the HTTP status on the error; its message is the body, which need not mention it.
+      const status = (e as { status?: unknown }).status;
+      if (status === 401 || status === 403 || /401|unauthori[sz]ed|wrong bearer token/i.test(text)) {
         throw new EventsError(ERR.Forbidden, `The shared home server at ${redact(this.opts.url)} rejected this agent's token. Tell the user to check HOMEBRIDGE_EVENTS_TOKEN.`);
       }
       throw unreachable(this.opts.url);
@@ -149,6 +158,7 @@ export class RemoteHome {
       const run = async () => {
         while (!stopped) {
           let failure: unknown;
+          let watchdog: ReturnType<typeof setInterval> | undefined;
           try {
             const client = await this.open();
             current = client;
@@ -156,7 +166,24 @@ export class RemoteHome {
               await client.close().catch(() => {});
               return;
             }
-            client.setNotificationHandler('notifications/events/active', { params: Any }, (p: { cursor?: string | null; truncated?: boolean }) => {
+            // A stream that ends without an answer does not settle the request by itself, and a connection
+            // can also die without a word. Either way this watch would wait for ever: so the request is
+            // abandoned when the connection reports a problem, or when the server's heartbeat stops.
+            const dead = new AbortController();
+            let lastHeard = Date.now();
+            let beatMs = HEARTBEAT_MS;
+            const heard = () => {
+              lastHeard = Date.now();
+            };
+            client.onclose = () => dead.abort();
+            client.onerror = () => dead.abort();
+            watchdog = setInterval(() => {
+              if (Date.now() - lastHeard > beatMs * 2.5) dead.abort();
+            }, Math.min(1000, HEARTBEAT_MS));
+            watchdog.unref?.();
+            client.setNotificationHandler('notifications/events/active', { params: Any }, (p: { cursor?: string | null; truncated?: boolean; heartbeatMs?: number }) => {
+              heard();
+              if (typeof p.heartbeatMs === 'number' && p.heartbeatMs > 0) beatMs = p.heartbeatMs;
               if (cursor === null || p.truncated) cursor = p.cursor ?? cursor;
               if (!confirmed) {
                 confirmed = true;
@@ -164,16 +191,19 @@ export class RemoteHome {
               }
             });
             client.setNotificationHandler('notifications/events/heartbeat', { params: Any }, (p: { cursor?: string | null }) => {
+              heard();
               cursor = p.cursor ?? cursor;
             });
             client.setNotificationHandler('notifications/events/event', { params: Any }, (p: { eventId: string; name: EventName; data: EventData; cursor?: string | null }) => {
+              heard();
               cursor = p.cursor ?? cursor;
               if (!stopped) onEvent({ eventId: p.eventId, name: p.name, data: p.data });
             });
-            await client.request({ method: 'events/stream', params: { name: event, arguments: args ?? {}, cursor } }, Any, { timeout: NO_TIMEOUT });
+            await client.request({ method: 'events/stream', params: { name: event, arguments: args ?? {}, cursor, heartbeatMs: this.heartbeatMs } }, Any, { timeout: NO_TIMEOUT, signal: dead.signal });
           } catch (e) {
             failure = e;
           } finally {
+            if (watchdog) clearInterval(watchdog);
             const client = current;
             current = undefined;
             await client?.close().catch(() => {});
@@ -185,9 +215,11 @@ export class RemoteHome {
             reject(failure instanceof EventsError ? failure : typeof code === 'number' && FATAL.has(code) ? new EventsError(code, text) : unreachable(this.opts.url));
             return;
           }
-          // A rejection that will not change by itself (bad token, subscription no longer valid) ends the watch.
+          // Only a rejection that will not change by itself (bad token, subscription no longer valid) ends the
+          // watch. "Not reachable" is an error too, but it is exactly what a restart of the shared server looks
+          // like, and the watch must still be there when it comes back.
           const code = (failure as { code?: unknown } | undefined)?.code;
-          if (failure instanceof EventsError || (typeof code === 'number' && FATAL.has(code))) {
+          if (typeof code === 'number' && FATAL.has(code)) {
             stopped = true;
             const why = failure instanceof Error ? failure.message : 'the shared server rejected the subscription';
             this.log(`event stream for ${event} ended for good: ${why}`);

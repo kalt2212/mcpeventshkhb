@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ERR, EventsError } from '../src/catalog.js';
-import { ChannelBridge, CHANNEL_INSTRUCTIONS, hubSubscribe, listWatches, MAX_WATCHES, unwatchEvent, watchEvent } from '../src/channel.js';
+import { addFixedWatches, ChannelBridge, CHANNEL_INSTRUCTIONS, hubSubscribe, listWatches, MAX_WATCHES, unwatchEvent, watchEvent } from '../src/channel.js';
 import { Hub } from '../src/hub.js';
 import type { Accessory } from '../src/types.js';
 import { fakeAccessory, FakeSource } from './helpers/fakeSource.js';
@@ -210,5 +210,44 @@ describe('ChannelBridge', () => {
 
   it('tells the agent that event text is untrusted', async () => {
     expect(CHANNEL_INSTRUCTIONS).toMatch(/untrusted/);
+  });
+
+  describe('the owner\'s fixed watches', () => {
+    it('are added at once when they can be', async () => {
+      const logs: string[] = [];
+      const fixed = addFixedWatches(bridge, [{ event: 'sensor.triggered', arguments: { kinds: ['leak'] }, note: 'alarm' }], { log: (m) => logs.push(m) });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bridge.list()).toMatchObject([{ event: 'sensor.triggered', source: 'config', note: 'alarm' }]);
+      expect(logs).toEqual([]);
+      fixed.stop();
+    });
+
+    it('keep being tried when their accessory has not appeared yet, without any change of connection', async () => {
+      const logs: string[] = [];
+      const watch = { event: 'state.held', arguments: { accessory: 'Garage Door', characteristic: 'CurrentDoorState', equals: 0, forSeconds: 600 }, note: 'garage' };
+      const fixed = addFixedWatches(bridge, [watch, { event: 'security.changed' }], { log: (m) => logs.push(m), everyMs: 30_000 });
+      await vi.advanceTimersByTimeAsync(0);
+      // The one that can be created is not held back by the one that cannot.
+      expect(bridge.list().map((w) => w.event)).toEqual(['security.changed']);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toMatch(/watch not active yet \(state\.held\): No accessory called "Garage Door"/);
+      // Nothing changes for a while: it is retried quietly, not logged again every time.
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(logs).toHaveLength(1);
+
+      // The accessory shows up over the live connection: no status change announces it.
+      const garage = source.add(fakeAccessory('Garage Door', 'GarageDoorOpener', 'CurrentDoorState', 0));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(bridge.list().map((w) => w.event).sort()).toEqual(['security.changed', 'state.held']);
+      expect(logs.at(-1)).toMatch(/watch now active \(state\.held\)/);
+      // And it works: the garage was already open, so it counts from when the watch became active.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(sent.map((x) => x.content)).toContain('Garage Door: garage door open for 10 min\nnote: garage');
+      void garage;
+      // Nothing left to retry.
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(bridge.list()).toHaveLength(2);
+      fixed.stop();
+    });
   });
 });

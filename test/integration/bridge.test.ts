@@ -1,0 +1,58 @@
+import { spawn } from 'node:child_process';
+import { createServer, type Server, type Socket } from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RawStdio } from '../helpers/rawStdio.js';
+
+const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/cli.js');
+
+/** The bridge, started against a shared server that is in a bad way. */
+describe('the bridge when the shared server does not answer', () => {
+  let silent: Server;
+  let port: number;
+  const sockets = new Set<Socket>();
+
+  beforeAll(async () => {
+    // Accepts every connection and never says anything: what a hung server looks like.
+    silent = createServer((socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('error', () => {});
+    });
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r));
+    port = (silent.address() as { port: number }).port;
+  });
+  afterAll(() => {
+    for (const s of sockets) s.destroy();
+    silent.close();
+  });
+
+  it('still answers its own client promptly, with the watch tools, instead of waiting on that server', async () => {
+    const env = { ...(process.env as Record<string, string>), HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24), NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
+    const session = new RawStdio(cli, ['--connect', `http://127.0.0.1:${port}/mcp`], env);
+    const started = Date.now();
+    try {
+      // The helper gives up after 10 seconds, as a real client does.
+      const init = await session.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code-like', version: '0' } });
+      expect(Date.now() - started).toBeLessThan(8000);
+      expect(init.result.capabilities.experimental).toHaveProperty('claude/channel');
+    } finally {
+      await session.close().catch(() => {});
+    }
+  }, 30_000);
+
+  it('warns when the token would travel unencrypted to another machine, and not for this machine', async () => {
+    const stderrOf = (url: string) =>
+      new Promise<string>((resolve) => {
+        const child = spawn('node', [cli, '--connect', url], { env: { ...(process.env as Record<string, string>), HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24), NO_PROXY: '*', no_proxy: '*' }, stdio: ['pipe', 'ignore', 'pipe'] });
+        let err = '';
+        child.stderr.on('data', (c) => (err += c));
+        setTimeout(() => child.stdin.end(), 1500);
+        child.on('exit', () => resolve(err));
+        setTimeout(() => child.kill('SIGKILL'), 8000).unref();
+      });
+    expect(await stderrOf('http://192.0.2.10:8765/mcp')).toMatch(/WARNING: connecting to http:\/\/192\.0\.2\.10:8765 over plain HTTP\. This agent's token travels unencrypted/);
+    expect(await stderrOf(`http://127.0.0.1:${port}/mcp`)).not.toMatch(/plain HTTP/);
+  }, 30_000);
+});

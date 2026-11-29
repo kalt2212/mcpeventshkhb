@@ -233,6 +233,28 @@ describe('HeldWatches', () => {
   });
 });
 
+describe('a held watch on something the accessory does not have', () => {
+  it('is refused, naming what it does have, instead of matching "no value"', () => {
+    const door = accessory('Front Door', { ContactSensorState: 0, StatusLowBattery: 0 }, { serviceType: 'ContactSensor' });
+    const held = new HeldWatches({ list: () => [door], emit: () => {} });
+    for (const equals of [null, 0, 1]) {
+      let error: unknown;
+      try {
+        held.acquire({ name: 'state.held', accessory: 'Front Door', characteristic: 'ContactSensorStat', equals, forSeconds: 60 });
+      } catch (e) {
+        error = e;
+      }
+      expect(error, String(equals)).toBeInstanceOf(EventsError);
+      expect((error as EventsError).code).toBe(ERR.InvalidParams);
+      expect((error as Error).message).toBe('"Front Door" has no characteristic "ContactSensorStat". It has: ContactSensorState, StatusLowBattery.');
+    }
+    expect(held.size).toBe(0);
+    // The name is still matched whatever its capitals.
+    held.acquire({ name: 'state.held', accessory: 'Front Door', characteristic: 'contactsensorstate', equals: 1, forSeconds: 60 });
+    expect(held.size).toBe(1);
+  });
+});
+
 describe('how a held state is worded', () => {
   const say = (serviceType: string, characteristic: string, value: Value, forSeconds = 600) => {
     vi.useFakeTimers();

@@ -269,7 +269,13 @@ interface WebhookSub {
   inflight: Set<number>;
   sent: number[];
   prioritySent: Map<string, number[]>;
-  dropped: boolean;
+  /** How many times events were lost to this subscriber (rate limit, retries exhausted, suspension)... */
+  lost: number;
+  /** ...and the value of `lost` the receiver has been told about, by a gap envelope or a refresh. */
+  lostReported: number;
+  announcing: boolean;
+  /** Bumped when deliveries are suspended, so that attempts scheduled before it do nothing afterwards. */
+  epoch: number;
   stop: () => void;
   expiry?: Timer;
 }
@@ -392,12 +398,30 @@ export class WebhookManager {
     const existing = this.subs.get(id);
     if (existing) {
       const status = this.status(existing);
+      const suspended = !existing.active;
       existing.key = key;
       existing.active = true;
       existing.consecutiveFailures = 0;
       existing.failedSince = undefined;
       this.setExpiry(existing, expiresAt);
-      return { resultType: 'complete', id, refreshBefore: new Date(expiresAt).toISOString(), cursor: this.watermark(existing), truncated: false, deliveryStatus: status };
+      // A refresh is where the client learns of events it was never sent and never told about.
+      let truncated = existing.lost !== existing.lostReported;
+      existing.lostReported = existing.lost;
+      if (suspended && params.cursor != null) {
+        // Deliveries had stopped: what was in flight was abandoned and what happened since was never tried.
+        // The client kept its cursor for exactly this, so start again from there.
+        existing.sent = [];
+        const backlog = this.hub.log.read(params.cursor, {
+          filter: (e) => matches(e, existing.sub),
+          maxEvents: Number.POSITIVE_INFINITY,
+          ...(params.maxAgeMs === undefined ? {} : { maxAgeMs: params.maxAgeMs }),
+        });
+        truncated = backlog.truncated;
+        for (const e of backlog.events) this.enqueue(existing, e);
+        const cursor = backlog.events.length ? this.hub.log.cursorFor(backlog.events[0]!.seq - 1) : backlog.cursor;
+        return { resultType: 'complete', id, refreshBefore: new Date(expiresAt).toISOString(), cursor, truncated, deliveryStatus: status };
+      }
+      return { resultType: 'complete', id, refreshBefore: new Date(expiresAt).toISOString(), cursor: this.watermark(existing), truncated, deliveryStatus: status };
     }
 
     // Count the ones still being verified too, and reserve this slot before waiting on the network.
@@ -430,7 +454,10 @@ export class WebhookManager {
       inflight: new Set(),
       sent: [],
       prioritySent: new Map(),
-      dropped: false,
+      lost: 0,
+      lostReported: 0,
+      announcing: false,
+      epoch: 0,
       stop: () => {},
     };
     // Listen before reading the backlog, in the same tick, so nothing falls in between.
@@ -550,7 +577,12 @@ export class WebhookManager {
 
   private enqueue(s: WebhookSub, e: HomeEvent): void {
     // Compare the object, not the id: a replaced subscription has the same id.
-    if (this.subs.get(s.id) !== s || !s.active) return;
+    if (this.subs.get(s.id) !== s) return;
+    if (!s.active) {
+      // Nothing is attempted while deliveries are suspended; the next refresh replays it or says it was missed.
+      s.lost++;
+      return;
+    }
     let allowed = false;
     if (isPriority(e)) {
       const r = this.slot(s.prioritySent.get(e.data.accessoryId) ?? [], this.priorityLimit);
@@ -564,42 +596,54 @@ export class WebhookManager {
     }
     if (!allowed) {
       // Skipped events are a gap, and the receiver is told so once delivery resumes.
-      s.dropped = true;
+      s.lost++;
       return;
     }
-    if (s.dropped) {
-      s.dropped = false;
-      void this.sendControl(s, { type: 'gap', cursor: this.hub.log.cursorFor(e.seq - 1) }, 'gap');
+    if (s.lost !== s.lostReported && !s.announcing) {
+      const upTo = s.lost;
+      s.announcing = true;
+      void this.sendControl(s, { type: 'gap', cursor: this.hub.log.cursorFor(e.seq - 1) }, 'gap').then((received) => {
+        s.announcing = false;
+        // Only what the receiver actually got is taken off the record; otherwise the next refresh says it.
+        if (received) s.lostReported = Math.max(s.lostReported, upTo);
+      });
     }
     s.inflight.add(e.seq);
-    void this.deliver(s, e, 0);
+    // The id of this message: one event on one subscription. Kept across its retries, and never the
+    // event id, which every subscription that matches the event shares.
+    void this.deliver(s, e, 0, `msg_${randomBytes(15).toString('base64url')}`, s.epoch);
   }
 
-  private async sendControl(s: WebhookSub, envelope: Record<string, unknown>, kind: string): Promise<void> {
+  /** Sends a control envelope once. Resolves to whether the receiver accepted it. */
+  private async sendControl(s: WebhookSub, envelope: Record<string, unknown>, kind: string): Promise<boolean> {
     const body = JSON.stringify(envelope);
     try {
-      await this.post(s.url, this.headers(s, `msg_${kind}_${randomBytes(9).toString('base64url')}`, body), body);
+      const res = await this.post(s.url, this.headers(s, `msg_${kind}_${randomBytes(9).toString('base64url')}`, body), body);
+      return res.status >= 200 && res.status < 300;
     } catch {
-      // Control envelopes are best effort.
+      return false;
     }
   }
 
-  private async deliver(s: WebhookSub, e: HomeEvent, attempt: number): Promise<void> {
-    if (this.subs.get(s.id) !== s) return;
+  private async deliver(s: WebhookSub, e: HomeEvent, attempt: number, messageId: string, epoch: number): Promise<void> {
+    // A replaced subscription, or one suspended since this attempt was scheduled, sends nothing.
+    if (this.subs.get(s.id) !== s || s.epoch !== epoch) return;
     const body = JSON.stringify({ eventId: e.eventId, name: e.name, timestamp: e.timestamp, data: e.data, cursor: this.watermark(s, e.seq) });
     let failure: FailureReason | undefined;
     let giveUp = false;
     try {
-      // webhook-id equals the eventId: the draft allows a separate message id, but today's receivers expect them to match.
-      const res = await this.post(s.url, this.headers(s, e.eventId, body), body);
+      const res = await this.post(s.url, this.headers(s, messageId, body), body);
+      if (this.subs.get(s.id) !== s || s.epoch !== epoch) return;
       if (res.status === 410) {
-        this.log(`webhook endpoint for ${s.id} is gone; removing the subscription`);
-        this.remove(s.id);
+        // The receiver does not want this event (stale, or already handled). That is an answer, not a
+        // failure: it is not retried and says nothing against the endpoint or the subscription.
+        s.inflight.delete(e.seq);
         return;
       }
       if (res.status === 413) giveUp = true;
       if (res.status < 200 || res.status >= 300) failure = res.status >= 500 ? 'http_5xx' : 'http_4xx';
     } catch (err) {
+      if (this.subs.get(s.id) !== s || s.epoch !== epoch) return;
       failure = err instanceof DeliveryError ? err.reason : 'connection_refused';
     }
     if (!failure) {
@@ -614,14 +658,18 @@ export class WebhookManager {
     s.failedSince ??= this.now();
     const delay = this.retryDelays[attempt];
     if (!giveUp && delay !== undefined) {
-      const t = this.setTimer(() => void this.deliver(s, e, attempt + 1), delay);
+      const t = this.setTimer(() => void this.deliver(s, e, attempt + 1, messageId, epoch), delay);
       t.unref?.();
       return;
     }
+    // Given up on: the receiver never got it, which a later gap or refresh has to say.
     s.inflight.delete(e.seq);
+    s.lost++;
     s.consecutiveFailures++;
     if (s.consecutiveFailures >= this.suspendAfter) {
       s.active = false;
+      // Whatever else was waiting to be retried is abandoned with it, and must not fire later by itself.
+      s.epoch++;
       s.inflight.clear();
       this.log(`webhook deliveries for ${s.id} suspended after repeated failures; a refresh reactivates them`);
     }

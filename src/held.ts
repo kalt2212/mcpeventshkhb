@@ -102,7 +102,12 @@ export class HeldWatches {
   /** Finds or creates the watch and this owner's hold on it, enforcing both quotas for a hold that is new. */
   private hold(s: Subscription, owner: string): { watch: Watch; hold: Hold } {
     const accessory = resolveAccessory(s.accessory ?? '', this.deps.list());
-    const characteristic = Object.keys(accessory.values).find((k) => k.toLowerCase() === (s.characteristic ?? '').toLowerCase()) ?? s.characteristic!;
+    const known = Object.keys(accessory.values);
+    const characteristic = known.find((k) => k.toLowerCase() === (s.characteristic ?? '').toLowerCase());
+    // A name the accessory does not have would read as "no value" for ever, and match a watch for null.
+    if (characteristic === undefined) {
+      throw new EventsError(ERR.InvalidParams, `"${sanitizeText(accessory.name)}" has no characteristic "${sanitizeText(s.characteristic, 60)}". It has: ${known.join(', ') || 'none'}.`);
+    }
     const equals = norm(s.equals);
     const key = JSON.stringify([accessory.id, characteristic, equals, s.forSeconds]);
 

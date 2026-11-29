@@ -158,7 +158,9 @@ Decisiones (mías):
   levanta por agente.
 - **Entrega webhook** según SEP-3415: verificación por desafío, firma Standard
   Webhooks, reintentos con espera creciente, suspensión tras fallos repetidos,
-  `webhook-id` igual a `eventId` (lo que esperan los clientes actuales) y
+  un `webhook-id` propio de cada mensaje (un evento en una suscripción), que se
+  conserva en sus reintentos y no se deriva del `eventId`, `410` como rechazo
+  de ese evento sin tocar la suscripción, y
   protección SSRF (solo https, resolución previa, solo direcciones públicas,
   conexión a la dirección comprobada, sin redirecciones).
 - Suscripciones en memoria con caducidad; no se concede "sin caducidad".

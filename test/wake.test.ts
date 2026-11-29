@@ -82,6 +82,20 @@ describe('wake targets', () => {
     expect(calls[2]!.headers['webhook-id']).not.toBe(calls[0]!.headers['webhook-id']);
   });
 
+  it('two agents woken at the same address never share a message id', async () => {
+    const target: WakeTarget = { type: 'webhook', url: 'http://x/hook', secret: 'shared-secret' };
+    const opts = { fetch: fakeFetch, now: () => 1_700_000_000_000 };
+    createWakeSender(target, { ...opts, sender: 'salon' })(CONTENT, META);
+    createWakeSender(target, { ...opts, sender: 'guardia' })(CONTENT, META);
+    createWakeSender(target, { ...opts, sender: 'salon' })(CONTENT, META);
+    await settle();
+    const ids = calls.map((c) => c.headers['webhook-id']);
+    // Each agent numbers its watches from w1, so the same event on "w1" is two different messages.
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(ids[0]).toBe(ids[2]);
+    for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9._-]+$/);
+  });
+
   it('posts to any other host with a bearer token, a signature, both or neither', async () => {
     sender({ type: 'webhook', url: 'http://x/hook', token: 't', secret: 's' })(CONTENT, META);
     sender({ type: 'webhook', url: 'http://x/hook' })(CONTENT, META);

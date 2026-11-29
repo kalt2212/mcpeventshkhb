@@ -136,13 +136,43 @@ describe('events through tools', () => {
     expect(JSON.parse(await waiting)).toMatchObject({ timedOut: true, waitedSeconds: 300 });
   });
 
-  it('wait_for_event supports state.held and releases its watch', async () => {
+  it('wait_for_event supports state.held, and lets go of its watch some time after the last wait', async () => {
     const { hub, source, door } = home();
     const waiting = waitForEvent(hub, { event: 'state.held', arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 60 }, timeoutSeconds: 120 });
     source.change(door.id, 'ContactSensorState', 1);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(JSON.parse(await waiting)).toMatchObject({ name: 'state.held', data: { heldSeconds: 60 } });
+    // Kept for the caller's next wait, but not for ever.
+    expect(hub.held.size).toBe(1);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(hub.held.size).toBe(0);
+  });
+
+  it('a held state longer than one wait can last is reported across consecutive waits', async () => {
+    const { hub, source, door } = home();
+    const args = { event: 'state.held', arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600 }, timeoutSeconds: 300 };
+    source.change(door.id, 'ContactSensorState', 1);
+    const first = waitForEvent(hub, args);
+    await vi.advanceTimersByTimeAsync(300_000);
+    const one = JSON.parse(await first);
+    expect(one).toMatchObject({ timedOut: true });
+    // The agent takes a moment before it waits again.
+    await vi.advanceTimersByTimeAsync(20_000);
+    const second = waitForEvent(hub, { ...args, after: one.next });
+    await vi.advanceTimersByTimeAsync(280_000);
+    expect(JSON.parse(await second)).toMatchObject({ name: 'state.held', data: { heldSeconds: 600, summary: 'Front Door: contact opened for 10 min' } });
+  });
+
+  it('a held state that completes between two waits is handed to the next one', async () => {
+    const { hub, source, door } = home();
+    const args = { event: 'state.held', arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 90 }, timeoutSeconds: 60 };
+    source.change(door.id, 'ContactSensorState', 1);
+    const first = waitForEvent(hub, args);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const one = JSON.parse(await first);
+    expect(one.timedOut).toBe(true);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(JSON.parse(await waitForEvent(hub, { ...args, after: one.next }))).toMatchObject({ name: 'state.held', data: { heldSeconds: 90 } });
   });
 
   it('wait_for_event rejects bad arguments before waiting', async () => {

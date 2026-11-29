@@ -135,10 +135,12 @@ describe('WebhookManager', () => {
     const [delivery] = events();
     expect(delivery!.url).toBe(URL_OK);
     expect(delivery!.body).toMatchObject({ name: 'sensor.triggered', cursor: 'boot:1', data: { summary: 'Front Door: contact opened' } });
-    expect(delivery!.headers).toMatchObject({ 'content-type': 'application/json', 'webhook-id': delivery!.body.eventId, 'x-mcp-subscription-id': r.id });
+    expect(delivery!.headers).toMatchObject({ 'content-type': 'application/json', 'x-mcp-subscription-id': r.id });
+    const messageId = delivery!.headers['webhook-id']!;
+    expect(messageId).toMatch(/^msg_[A-Za-z0-9_-]{16,}$/);
     const ts = Number(delivery!.headers['webhook-timestamp']);
     expect(ts).toBe(Math.floor(Date.parse('2026-11-29T12:00:00Z') / 1000));
-    expect(delivery!.headers['webhook-signature']).toBe(sign(SECRET_BYTES, delivery!.body.eventId, ts, delivery!.raw));
+    expect(delivery!.headers['webhook-signature']).toBe(sign(SECRET_BYTES, messageId, ts, delivery!.raw));
   });
 
   it('retries with backoff, re-signing each attempt, then gives up', async () => {
@@ -168,16 +170,54 @@ describe('WebhookManager', () => {
     expect(events()).toHaveLength(2);
   });
 
-  it('removes the subscription on 410 Gone', async () => {
+  it('takes 410 Gone as "not this event again", and keeps the subscription', async () => {
     await subscribe();
     respond = (body) => (body.type ? echo(body) : { status: 410, body: '' });
     source.change(door.id, 'ContactSensorState', 1);
     await settle();
-    expect(manager.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    // Not retried, not counted as the endpoint failing, and the subscription is still there.
+    expect(events()).toHaveLength(1);
+    expect(manager.size).toBe(1);
+    respond = echo;
+    source.change(motion.id, 'MotionDetected', 1);
+    await settle();
+    expect(events()).toHaveLength(2);
+    const refreshed = await subscribe();
+    expect(refreshed.deliveryStatus).toMatchObject({ active: true });
+    expect((refreshed.deliveryStatus as { lastError?: unknown }).lastError ?? null).toBeNull();
+  });
+
+  it('gives every delivered message its own id, kept across retries and never derived from the event id', async () => {
+    await subscribe();
+    await subscribe(alice, { name: 'sensor.triggered', arguments: { kinds: ['contact'] } });
+    let failures = 2;
+    respond = (body) => (body.type ? echo(body) : failures-- > 0 ? { status: 500, body: '' } : { status: 204, body: '' });
+    source.change(door.id, 'ContactSensorState', 1);
+    await settle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    const sent = events();
+    // One event on two subscriptions: two messages, each retried once.
+    expect(sent).toHaveLength(4);
+    const bySub = new Map<string, Set<string>>();
+    for (const p of sent) {
+      const ids = bySub.get(p.headers['x-mcp-subscription-id']!) ?? new Set<string>();
+      ids.add(p.headers['webhook-id']!);
+      bySub.set(p.headers['x-mcp-subscription-id']!, ids);
+      expect(p.headers['webhook-id']).toMatch(/^msg_[A-Za-z0-9_-]{16,}$/);
+      expect(p.headers['webhook-id']).not.toContain(p.body.eventId);
+    }
+    expect(bySub.size).toBe(2);
+    const [a, b] = [...bySub.values()];
+    expect(a!.size).toBe(1);
+    expect(b!.size).toBe(1);
+    expect([...a!][0]).not.toBe([...b!][0]);
+    // The event itself is the same on both.
+    expect(new Set(sent.map((p) => p.body.eventId)).size).toBe(1);
   });
 
   it('suspends after repeated failures and reports it on refresh, which reactivates delivery', async () => {
-    await subscribe(alice, { name: 'accessory.changed' });
+    const first = await subscribe(alice, { name: 'accessory.changed' });
     respond = (body) => (body.type ? echo(body) : { status: 500, body: 'do not leak this' });
     for (let i = 0; i < 3; i++) {
       source.change(door.id, 'ContactSensorState', i % 2 ? 0 : 1);
@@ -189,12 +229,59 @@ describe('WebhookManager', () => {
     expect(events()).toHaveLength(before);
 
     respond = echo;
+    // The client refreshes without a cursor: it starts from now, and is told events were missed.
     const refreshed = await subscribe(alice, { name: 'accessory.changed' });
     expect(refreshed.deliveryStatus).toMatchObject({ active: false, lastError: 'http_5xx' });
+    expect(refreshed.truncated).toBe(true);
     expect(JSON.stringify(refreshed)).not.toContain('do not leak');
+    await settle();
+    expect(events().length).toBe(before);
     source.change(motion.id, 'MotionDetected', 0);
     await settle();
     expect(events().length).toBe(before + 1);
+    expect(first.id).toBe(refreshed.id);
+  });
+
+  it('on a refresh after a suspension, replays from the cursor the client kept, so nothing is lost', async () => {
+    const first = await subscribe(alice, { name: 'accessory.changed' });
+    respond = (body) => (body.type ? echo(body) : { status: 500, body: '' });
+    for (let i = 0; i < 3; i++) {
+      source.change(door.id, 'ContactSensorState', i % 2 ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    // While suspended: this one is never attempted.
+    source.change(motion.id, 'MotionDetected', 1);
+    await vi.advanceTimersByTimeAsync(5000);
+    const attempted = events().length;
+
+    respond = echo;
+    const refreshed = await subscribe(alice, { name: 'accessory.changed', cursor: first.cursor });
+    expect(refreshed.truncated).toBe(false);
+    await settle();
+    // Everything since that cursor arrives: the three that failed and the one that was never tried.
+    const delivered = events().slice(attempted);
+    expect(delivered).toHaveLength(4);
+    expect(new Set(delivered.map((p) => p.body.eventId)).size).toBe(4);
+    expect(delivered.map((p) => p.body.data.accessoryName)).toEqual(['Front Door', 'Front Door', 'Front Door', 'Hall Motion']);
+  });
+
+  it('a retry that was waiting when deliveries were suspended does not fire later on its own', async () => {
+    await subscribe(alice, { name: 'accessory.changed' });
+    respond = (body) => (body.type ? echo(body) : { status: 500, body: '' });
+    // Three events close together: the third exhausts its retries while the others are still backing off.
+    source.change(door.id, 'ContactSensorState', 1);
+    await vi.advanceTimersByTimeAsync(2500);
+    source.change(door.id, 'ContactSensorState', 0);
+    await vi.advanceTimersByTimeAsync(2500);
+    source.change(door.id, 'ContactSensorState', 1);
+    await vi.advanceTimersByTimeAsync(5000);
+    source.change(motion.id, 'MotionDetected', 1);
+    await vi.advanceTimersByTimeAsync(600);
+    // Suspended by now. The endpoint recovers, but nobody has refreshed.
+    const before = events().length;
+    respond = echo;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(events()).toHaveLength(before);
   });
 
   it('is idempotent: refreshing keeps one subscription, extends it and can rotate the secret', async () => {
@@ -209,7 +296,7 @@ describe('WebhookManager', () => {
     source.change(door.id, 'ContactSensorState', 1);
     await settle();
     const d = events()[0]!;
-    expect(d.headers['webhook-signature']).toBe(sign(rotated, d.body.eventId, Number(d.headers['webhook-timestamp']), d.raw));
+    expect(d.headers['webhook-signature']).toBe(sign(rotated, d.headers['webhook-id']!, Number(d.headers['webhook-timestamp']), d.raw));
   });
 
   it('keeps agents apart: the same URL and event for two agents are two subscriptions', async () => {
@@ -333,6 +420,38 @@ describe('WebhookManager', () => {
     expect(events()).toHaveLength(7);
     expect(events()[6]!.body.data.summary).toBe('Kitchen Leak: leak detected');
     expect(posts.filter((p) => p.body.type === 'gap')).toHaveLength(1);
+  });
+
+  it('tells a refresh about events the limit dropped when no gap could be announced', async () => {
+    await subscribe();
+    // Seven in a minute: the seventh is dropped, and nothing follows that could carry the gap.
+    for (let i = 0; i < 7; i++) {
+      source.change(motion.id, 'MotionDetected', 1);
+      source.change(motion.id, 'MotionDetected', 0);
+      vi.advanceTimersByTime(2100);
+      await settle();
+    }
+    expect(events()).toHaveLength(6);
+    expect(posts.filter((p) => p.body.type === 'gap')).toHaveLength(0);
+    expect((await subscribe()).truncated).toBe(true);
+    // Said once.
+    expect((await subscribe()).truncated).toBe(false);
+  });
+
+  it('keeps the loss on record when the gap announcement itself does not get through', async () => {
+    await subscribe();
+    respond = (body) => (body.type === 'gap' ? { status: 500, body: '' } : echo(body));
+    for (let i = 0; i < 7; i++) {
+      source.change(motion.id, 'MotionDetected', 1);
+      source.change(motion.id, 'MotionDetected', 0);
+      vi.advanceTimersByTime(2100);
+      await settle();
+    }
+    // A leak gets through the limit and would carry the gap, which the receiver refuses.
+    source.change(leak.id, 'LeakDetected', 1);
+    await settle();
+    expect(posts.filter((p) => p.body.type === 'gap')).toHaveLength(1);
+    expect((await subscribe()).truncated).toBe(true);
   });
 
   it('does not keep a state.held watch for a subscription whose callback could not be verified', async () => {

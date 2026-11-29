@@ -468,6 +468,47 @@ export class ChannelBridge {
   }
 }
 
+/**
+ * Adds the owner's fixed watches, and keeps trying the ones that cannot be
+ * created yet. A watch can fail at start-up only because its accessory has not
+ * appeared, which can happen minutes after Homebridge answers and without any
+ * change of connection to announce it; so it is tried again on a timer as well
+ * as whenever the caller says something changed (`retry`).
+ */
+export function addFixedWatches(channel: ChannelBridge, watches: WatchInput[], opts: { log?: (message: string) => void; everyMs?: number } = {}): { retry(): void; stop(): void } {
+  const log = opts.log ?? (() => {});
+  let pending = watches.map((watch) => ({ watch, said: '' }));
+  let running = false;
+  let timer: Timer | undefined;
+  const stop = () => {
+    if (timer) clearInterval(timer);
+    timer = undefined;
+  };
+  const attempt = async () => {
+    if (running || pending.length === 0) return;
+    running = true;
+    const failed: typeof pending = [];
+    for (const p of pending) {
+      try {
+        await channel.add(p.watch, 'config');
+        if (p.said) log(`watch now active (${p.watch.event})`);
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        // Said once per reason, not on every retry.
+        if (why !== p.said) log(`watch not active yet (${p.watch.event}): ${why}`);
+        failed.push({ watch: p.watch, said: why });
+      }
+    }
+    pending = failed;
+    running = false;
+    if (pending.length === 0) stop();
+  };
+  timer = setInterval(() => void attempt(), opts.everyMs ?? 30_000);
+  timer.unref?.();
+  void attempt();
+  return { retry: () => void attempt(), stop };
+}
+
 function describeWatch(w: Watch, now: number): string {
   const parts = [w.id, w.event, JSON.stringify(w.args)];
   if (w.once) parts.push('once');

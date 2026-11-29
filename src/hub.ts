@@ -20,6 +20,9 @@ export interface HubOptions {
   now?: () => number;
 }
 
+/** How long a held-state watch made by wait_for_event outlives the wait, so the next wait continues it. */
+const HELD_WAIT_LEASE_MS = 5 * 60_000;
+
 export interface WaitResult {
   event: HomeEvent | null;
   /** Pass back as `after` so nothing that happens between two waits is missed. */
@@ -186,11 +189,11 @@ export class Hub {
     const norm = (v: Value | undefined) => (typeof v === 'boolean' ? (v ? 1 : 0) : v);
     const changes = norm(accessory.values[target.type]) !== norm(coerced);
     // Record before writing: the resulting change can arrive before the write returns.
-    if (changes) this.attribution.record(accessory.id, target.type, coerced, agent.name);
+    const withdraw = changes ? this.attribution.record(accessory.id, target.type, coerced, agent.name) : undefined;
     try {
       return await this.source.set(accessory.id, target.type, coerced);
     } catch (e) {
-      this.attribution.forget(accessory.id, target.type, agent.name);
+      withdraw?.();
       throw e;
     }
   }
@@ -202,9 +205,12 @@ export class Hub {
    */
   waitFor(sub: Subscription, timeoutMs: number, signal?: AbortSignal, after?: string, owner?: string): Promise<WaitResult> {
     return new Promise((resolve, reject) => {
-      let release: (() => void) | undefined;
       try {
-        if (sub.name === 'state.held') release = this.held.acquire(sub, owner);
+        // A held state needs its timer running for as long as the caller is interested, which is longer
+        // than one wait: a wait is capped at five minutes and "open for ten" must still be noticed. So the
+        // watch is leased, not held for the call: it lasts for this wait and a while after it, and each
+        // wait renews it. The event it produces is then found through `after` by the following wait.
+        if (sub.name === 'state.held') this.held.touch(sub, timeoutMs + HELD_WAIT_LEASE_MS, owner);
       } catch (e) {
         reject(e);
         return;
@@ -215,7 +221,6 @@ export class Hub {
         truncated = backlog.truncated;
         const first = backlog.events[0];
         if (first) {
-          release?.();
           resolve({ event: first, next: this.log.cursorFor(first.seq), truncated });
           return;
         }
@@ -223,7 +228,6 @@ export class Hub {
       const finish = (e: HomeEvent | null) => {
         clearTimeout(timer);
         off();
-        release?.();
         signal?.removeEventListener('abort', onAbort);
         resolve({ event: e, next: e ? this.log.cursorFor(e.seq) : this.log.cursorNow(), truncated });
       };

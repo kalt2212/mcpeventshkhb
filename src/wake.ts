@@ -22,6 +22,8 @@ export interface WakeOptions {
   /** Waits before the 2nd, 3rd… attempt. */
   retryDelaysMs?: number[];
   timeoutMs?: number;
+  /** Who is being woken. Agents number their watches alike, so this keeps their message ids apart at a shared address. */
+  sender?: string;
 }
 
 /** Signing key the way Svix, Standard Webhooks and Hermes derive it: `whsec_` + base64, otherwise the raw string. */
@@ -145,7 +147,7 @@ export function createWakeSender(target: WakeTarget, opts: WakeOptions = {}): (c
 
   return (content, meta) => {
     // The same event on the same watch always gets the same id, so a receiver can drop duplicates.
-    const messageId = meta.event_id ? `${meta.event_id}.${meta.watch_id ?? ''}` : `msg_${randomBytes(9).toString('base64url')}`;
+    const messageId = meta.event_id ? `${meta.event_id}.${opts.sender ? `${opts.sender}.` : ''}${meta.watch_id ?? ''}` : `msg_${randomBytes(9).toString('base64url')}`;
     void attempt(content, meta, messageId, 0);
   };
 }

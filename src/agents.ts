@@ -70,14 +70,18 @@ export class Attribution {
     private readonly now: () => number = Date.now,
   ) {}
 
-  record(accessoryId: string, characteristic: string, value: Value, agent: string): void {
-    this.writes.set(key(accessoryId, characteristic), { agent, value: norm(value), at: this.now(), directSeen: false });
-  }
-
-  /** Withdraws an agent's record, for a write that did not happen. Another agent's record on the same characteristic stays. */
-  forget(accessoryId: string, characteristic: string, agent?: string): void {
+  /**
+   * Notes that an agent is writing a value. Returns the function that takes
+   * the note back, for a write that did not happen: it removes this record
+   * only, never a later one on the same characteristic, whoever made it.
+   */
+  record(accessoryId: string, characteristic: string, value: Value, agent: string): () => void {
     const k = key(accessoryId, characteristic);
-    if (agent === undefined || this.writes.get(k)?.agent === agent) this.writes.delete(k);
+    const write: Write = { agent, value: norm(value), at: this.now(), directSeen: false };
+    this.writes.set(k, write);
+    return () => {
+      if (this.writes.get(k) === write) this.writes.delete(k);
+    };
   }
 
   private live(k: string, ttl: number): Write | undefined {
