@@ -232,3 +232,65 @@ describe('HeldWatches', () => {
     expect(codeOf(() => held.acquire({ ...sub, accessory: 'Nope' }))).toBe(ERR.NotFound);
   });
 });
+
+describe('during: a time-of-day window', () => {
+  // Built from local time, so the test means the same in any timezone.
+  const at = (h: number, m = 0) => new Date(2026, 0, 15, h, m, 0).toISOString();
+  const door = (h: number, m = 0) => ({ ...event('sensor.triggered', { kind: 'contact' }), timestamp: at(h, m) });
+
+  it('parses "HH:MM-HH:MM" into minutes of the day', () => {
+    expect(parseArgs('sensor.triggered', { during: '23:00-07:30' })).toEqual({ name: 'sensor.triggered', during: { from: 23 * 60, to: 7 * 60 + 30 } });
+    expect(parseArgs('accessory.changed', { during: ' 9:05 - 17:00 ' }).during).toEqual({ from: 9 * 60 + 5, to: 17 * 60 });
+  });
+
+  it('is accepted by every event type', () => {
+    for (const t of EVENT_TYPES) {
+      const args = t.name === 'state.held' ? { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600, during: '22:00-06:00' } : { during: '22:00-06:00' };
+      expect(parseArgs(t.name, args).during, t.name).toEqual({ from: 22 * 60, to: 6 * 60 });
+      expect((t.inputSchema as any).properties.during, t.name).toBeDefined();
+    }
+  });
+
+  it('rejects anything that is not a real window, saying what the format is', () => {
+    for (const bad of ['23:00', '25:00-07:00', '23:60-07:00', 'night', '', 23, '07:00-07:00', '23:00-07:00-08:00']) {
+      let message = '';
+      try {
+        parseArgs('sensor.triggered', { during: bad });
+      } catch (e) {
+        expect(e instanceof EventsError && e.code, String(bad)).toBe(ERR.InvalidParams);
+        message = (e as Error).message;
+      }
+      expect(message, String(bad)).toMatch(/HH:MM-HH:MM/);
+    }
+  });
+
+  it('matches only events inside a window that does not cross midnight, start included and end excluded', () => {
+    const sub = parseArgs('sensor.triggered', { during: '09:00-17:00' });
+    expect(matches(door(8, 59), sub)).toBe(false);
+    expect(matches(door(9, 0), sub)).toBe(true);
+    expect(matches(door(16, 59), sub)).toBe(true);
+    expect(matches(door(17, 0), sub)).toBe(false);
+    expect(matches(door(23, 0), sub)).toBe(false);
+  });
+
+  it('matches across midnight', () => {
+    const sub = parseArgs('sensor.triggered', { during: '23:00-07:00' });
+    expect(matches(door(22, 59), sub)).toBe(false);
+    expect(matches(door(23, 0), sub)).toBe(true);
+    expect(matches(door(3, 30), sub)).toBe(true);
+    expect(matches(door(6, 59), sub)).toBe(true);
+    expect(matches(door(7, 0), sub)).toBe(false);
+    expect(matches(door(12, 0), sub)).toBe(false);
+  });
+
+  it('applies to a held state by the time it is reported', () => {
+    const sub = parseArgs('state.held', { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600, during: '23:00-07:00' });
+    const held = (h: number) => ({ ...event('state.held', { value: 1, heldSeconds: 600 }), timestamp: at(h) });
+    expect(matches(held(1), sub)).toBe(true);
+    expect(matches(held(13), sub)).toBe(false);
+  });
+
+  it('without during, the time of day does not matter', () => {
+    expect(matches(door(3), parseArgs('sensor.triggered', {}))).toBe(true);
+  });
+});

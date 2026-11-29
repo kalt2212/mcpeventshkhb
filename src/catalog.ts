@@ -30,6 +30,8 @@ export interface Subscription {
   forSeconds?: number;
   /** Also deliver ordinary changes that another agent caused. Off by default to avoid agents waking each other in loops. */
   includeAgentCaused?: boolean;
+  /** Only events inside this time of day (minutes since local midnight; `from` included, `to` excluded; may cross midnight). */
+  during?: { from: number; to: number };
 }
 
 const SENSOR_KINDS: SensorKind[] = ['contact', 'motion', 'occupancy', 'leak', 'smoke', 'co'];
@@ -41,6 +43,11 @@ const agentCausedArg = {
   type: 'boolean',
   description:
     'Also deliver ordinary changes caused by an agent through set_accessory. Default false, so agents do not wake each other in loops. Security, leak, smoke and CO events are always delivered.',
+};
+
+const duringArg = {
+  type: 'string',
+  description: 'Only inside this time of day, "HH:MM-HH:MM" in the server\'s local time; may cross midnight, e.g. "23:00-07:00".',
 };
 
 const payloadSchema = {
@@ -68,6 +75,7 @@ const sensorInput = {
     accessory: accessoryArg,
     room: roomArg,
     includeAgentCaused: agentCausedArg,
+    during: duringArg,
   },
   additionalProperties: false,
 };
@@ -99,7 +107,7 @@ export const EVENT_TYPES: EventType[] = [
   {
     name: 'security.changed',
     description: 'A lock, garage door or alarm system changed state (locked, unlocked, opened, armed, triggered).',
-    inputSchema: { type: 'object', properties: { accessory: accessoryArg, includeAgentCaused: agentCausedArg }, additionalProperties: false },
+    inputSchema: { type: 'object', properties: { accessory: accessoryArg, includeAgentCaused: agentCausedArg, during: duringArg }, additionalProperties: false },
     payloadSchema,
     delivery: ['poll', 'push'],
   },
@@ -114,6 +122,7 @@ export const EVENT_TYPES: EventType[] = [
         characteristic: { type: 'string', description: 'Characteristic type, e.g. ContactSensorState, On, LockCurrentState.' },
         equals: { ...valueSchema, description: 'Value to hold. Booleans and 0/1 are interchangeable.' },
         forSeconds: { type: 'integer', minimum: 1, maximum: 86400 },
+        during: duringArg,
       },
       required: ['accessory', 'characteristic', 'equals', 'forSeconds'],
       additionalProperties: false,
@@ -127,7 +136,7 @@ export const EVENT_TYPES: EventType[] = [
       'Any characteristic change (lights, switches, thermostats, sensor readings). Numeric readings only fire after drifting a full step. Prefer the specific event types; use this with an accessory filter for everything else.',
     inputSchema: {
       type: 'object',
-      properties: { accessory: accessoryArg, room: roomArg, characteristic: { type: 'string' }, includeAgentCaused: agentCausedArg },
+      properties: { accessory: accessoryArg, room: roomArg, characteristic: { type: 'string' }, includeAgentCaused: agentCausedArg, during: duringArg },
       additionalProperties: false,
     },
     payloadSchema,
@@ -140,13 +149,29 @@ export function eventTypes(webhook: boolean): EventType[] {
   return webhook ? EVENT_TYPES.map((t) => ({ ...t, delivery: ['poll', 'push', 'webhook'] })) : EVENT_TYPES;
 }
 
+const HELD_REQUIRED = ['accessory', 'characteristic', 'equals', 'forSeconds'];
+
 const ALLOWED: Record<EventName, string[]> = {
-  'sensor.triggered': ['kinds', 'accessory', 'room', 'includeAgentCaused'],
-  'sensor.cleared': ['kinds', 'accessory', 'room', 'includeAgentCaused'],
-  'security.changed': ['accessory', 'includeAgentCaused'],
-  'state.held': ['accessory', 'characteristic', 'equals', 'forSeconds'],
-  'accessory.changed': ['accessory', 'room', 'characteristic', 'includeAgentCaused'],
+  'sensor.triggered': ['kinds', 'accessory', 'room', 'includeAgentCaused', 'during'],
+  'sensor.cleared': ['kinds', 'accessory', 'room', 'includeAgentCaused', 'during'],
+  'security.changed': ['accessory', 'includeAgentCaused', 'during'],
+  'state.held': [...HELD_REQUIRED, 'during'],
+  'accessory.changed': ['accessory', 'room', 'characteristic', 'includeAgentCaused', 'during'],
 };
+
+/** Parses "HH:MM-HH:MM" into minutes since midnight. */
+function parseDuring(raw: unknown): { from: number; to: number } {
+  const format = '"during" must be a time window "HH:MM-HH:MM" in 24-hour local time, e.g. "23:00-07:00".';
+  if (typeof raw !== 'string') throw invalid(format);
+  const m = /^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$/.exec(raw);
+  if (!m) throw invalid(format);
+  const [fromH, fromM, toH, toM] = m.slice(1).map(Number) as [number, number, number, number];
+  if (fromH > 23 || toH > 23 || fromM > 59 || toM > 59) throw invalid(format);
+  const from = fromH * 60 + fromM;
+  const to = toH * 60 + toM;
+  if (from === to) throw invalid(`${format} A window that starts and ends at the same time covers nothing; leave "during" out for the whole day.`);
+  return { from, to };
+}
 
 function invalid(message: string): EventsError {
   return new EventsError(ERR.InvalidParams, message);
@@ -176,6 +201,7 @@ export function parseArgs(name: string, args: unknown): Subscription {
     if (typeof a.includeAgentCaused !== 'boolean') throw invalid('"includeAgentCaused" must be true or false.');
     if (a.includeAgentCaused) sub.includeAgentCaused = true;
   }
+  if (a.during !== undefined) sub.during = parseDuring(a.during);
   if (a.kinds !== undefined) {
     const kinds = a.kinds;
     if (!Array.isArray(kinds) || kinds.length === 0 || kinds.some((k) => !SENSOR_KINDS.includes(k as SensorKind))) {
@@ -184,8 +210,8 @@ export function parseArgs(name: string, args: unknown): Subscription {
     sub.kinds = kinds as SensorKind[];
   }
   if (eventName === 'state.held') {
-    for (const key of allowed) {
-      if (a[key] === undefined) throw invalid(`state.held requires "${key}". Required: ${allowed.join(', ')}.`);
+    for (const key of HELD_REQUIRED) {
+      if (a[key] === undefined) throw invalid(`state.held requires "${key}". Required: ${HELD_REQUIRED.join(', ')}.`);
     }
     const eq = a.equals;
     if (eq !== null && !['string', 'number', 'boolean'].includes(typeof eq)) throw invalid('"equals" must be a string, number, boolean or null.');

@@ -10,8 +10,16 @@ export function refMatches(ref: string, id: string, name: string): boolean {
   return ref.length >= 8 && id.startsWith(ref);
 }
 
+/** Whether a moment falls inside a time-of-day window, in this machine's local time. */
+export function inWindow(timestamp: string, w: { from: number; to: number }): boolean {
+  const t = new Date(timestamp);
+  const minute = t.getHours() * 60 + t.getMinutes();
+  return w.from < w.to ? minute >= w.from && minute < w.to : minute >= w.from || minute < w.to;
+}
+
 export function matches(e: HomeEvent, s: Subscription): boolean {
   if (e.name !== s.name) return false;
+  if (s.during !== undefined && !inWindow(e.timestamp, s.during)) return false;
   const d = e.data;
   // Anti-loop: changes an agent made do not wake other subscribers, unless they are safety-relevant.
   if (d.causedBy !== undefined && !s.includeAgentCaused && !isPriority(e)) return false;

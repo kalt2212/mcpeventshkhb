@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { Agent } from '../agents.js';
-import { CHANNEL_INSTRUCTIONS, HOME_RULES, WAKE_INSTRUCTIONS, type ChannelBridge } from '../channel.js';
+import { HOME_RULES, watchInstructions, type ChannelBridge } from '../channel.js';
 import type { Hub } from '../hub.js';
 import { claimEvent, getAccessory, listAccessories, listEventTypes, recentEvents, setAccessory, waitForEvent } from '../tools.js';
 import type { WebhookManager } from '../webhook.js';
@@ -44,7 +44,7 @@ export function buildServer(hub: Hub, opts: BuildOptions): McpServer {
   const mcp = new McpServer(
     { name: SERVER_NAME, version: opts.version },
     {
-      instructions: `${channel ? (style === 'channel' ? CHANNEL_INSTRUCTIONS : WAKE_INSTRUCTIONS) : BASE_INSTRUCTIONS}\n${identity}`,
+      instructions: `${channel ? watchInstructions(style, channel.persistent) : BASE_INSTRUCTIONS}\n${identity}`,
       ...(channel && style === 'channel' ? { capabilities: { experimental: { 'claude/channel': {} } } } : {}),
     },
   );

@@ -47,6 +47,30 @@ export interface Watch {
   once?: boolean;
   expiresAt?: number;
   source: 'config' | 'agent';
+  /** Set on a watch saved before a restart that could not be created again yet: why not. */
+  pending?: string;
+}
+
+/** A watch as it is saved to survive a restart. */
+export interface StoredWatch {
+  id: string;
+  event: string;
+  arguments?: Record<string, unknown>;
+  note?: string;
+  once?: boolean;
+  /** Absolute time, so a watch does not get a new lease of life from a restart. */
+  expiresAt?: number;
+}
+
+export interface SavedWatches {
+  nextId: number;
+  watches: StoredWatch[];
+}
+
+/** Where an agent's own watches are kept between restarts. */
+export interface WatchStore {
+  load(): SavedWatches;
+  save(state: SavedWatches): void;
 }
 
 export interface WatchInput {
@@ -59,6 +83,12 @@ export interface WatchInput {
 
 export const MAX_WATCHES = 50;
 const WINDOW_MS = 60_000;
+/**
+ * How long a saved watch may keep failing, with Homebridge reachable, before it
+ * is given up. After a power cut accessories can take minutes to come back, so
+ * the first failure proves nothing.
+ */
+export const GIVE_UP_RESTORING_MS = 10 * 60_000;
 
 /** The rules every agent needs, whichever way events reach it. */
 export const HOME_RULES = [
@@ -85,6 +115,14 @@ export const WAKE_INSTRUCTIONS = [
   HOME_RULES,
 ].join('\n');
 
+/** The same instructions, corrected for a server that keeps watches across restarts. */
+export function watchInstructions(style: 'channel' | 'message', persistent: boolean): string {
+  const text = style === 'channel' ? CHANNEL_INSTRUCTIONS : WAKE_INSTRUCTIONS;
+  if (!persistent) return text;
+  const kept = 'Your watches survive restarts of this server; list_watches shows them.';
+  return style === 'channel' ? text.replace(WATCH_RULES, `${WATCH_RULES} ${kept}`) : text.replace('Watches last while this server runs.', kept);
+}
+
 interface Deps {
   subscribe: Subscribe;
   send: (content: string, meta: Record<string, string>) => void;
@@ -94,12 +132,22 @@ interface Deps {
   priorityPerAccessoryPerMinute?: number;
   setTimer?: (cb: () => void, ms: number) => Timer;
   clearTimer?: (t: Timer) => void;
+  /** When given, the agent's own watches are saved here and brought back by restore(). */
+  store?: WatchStore;
 }
 
 interface Entry {
   watch: Watch;
   stop?: () => void;
   expiry?: Timer;
+}
+
+/** A saved watch that has not been created again yet. */
+interface Pending {
+  stored: StoredWatch;
+  error: string;
+  /** Since when it has been failing with Homebridge reachable. */
+  failingSince?: number;
 }
 
 /**
@@ -113,6 +161,9 @@ export class ChannelBridge {
   private suppressed = 0;
   private flush?: Timer;
   private nextId = 1;
+  private pending = new Map<string, Pending>();
+  private retrying = false;
+  private stopped = false;
   private readonly now: () => number;
   private readonly limit: number;
   private readonly priorityLimit: number;
@@ -125,10 +176,94 @@ export class ChannelBridge {
     this.priorityLimit = deps.priorityPerAccessoryPerMinute ?? 3;
     this.setTimer = deps.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t));
+    if (deps.store) {
+      // Read now, so that no watch created from here on can take the id of a saved one.
+      const saved = deps.store.load();
+      this.nextId = saved.nextId;
+      for (const stored of saved.watches) {
+        this.pending.set(stored.id, { stored, error: 'not restored yet' });
+        this.nextId = Math.max(this.nextId, Number(stored.id.slice(1)) + 1 || 1);
+      }
+    }
+  }
+
+  /** Whether this agent's watches survive a restart of the server. */
+  get persistent(): boolean {
+    return this.deps.store !== undefined;
+  }
+
+  /** Saved watches that have not been created again yet. */
+  get pendingCount(): number {
+    return this.pending.size;
+  }
+
+  /**
+   * Creates again the watches saved before a restart. The ones that cannot be
+   * created yet (typically because Homebridge is not reachable) stay pending:
+   * call retryPending until pendingCount is zero.
+   */
+  async restore(): Promise<void> {
+    await this.retryPending(false);
+    // Drops from the file whatever expired while the server was down.
+    this.persist();
+  }
+
+  /**
+   * Tries the pending watches again. `connected` says whether Homebridge is
+   * reachable: only then does a failure count towards giving a watch up.
+   */
+  async retryPending(connected: boolean): Promise<void> {
+    if (this.retrying || this.stopped) return;
+    this.retrying = true;
+    let changed = false;
+    try {
+      for (const [id, p] of [...this.pending]) {
+        if (this.pending.get(id) !== p) continue;
+        const { stored } = p;
+        if (stored.expiresAt !== undefined && stored.expiresAt <= this.now()) {
+          this.pending.delete(id);
+          changed = true;
+          continue;
+        }
+        const watch: Watch = {
+          id,
+          event: stored.event,
+          args: stored.arguments ?? {},
+          ...(stored.note ? { note: sanitizeText(stored.note, 300) } : {}),
+          ...(stored.once ? { once: true } : {}),
+          ...(stored.expiresAt !== undefined ? { expiresAt: stored.expiresAt } : {}),
+          source: 'agent',
+        };
+        try {
+          await this.activate(watch, stored.arguments);
+          if (this.pending.get(id) === p) this.pending.delete(id);
+          // Removed by the agent while it was being created.
+          else this.drop(id);
+        } catch (e) {
+          if (this.pending.get(id) !== p) continue;
+          p.error = sanitizeText(e instanceof Error ? e.message : String(e), 200);
+          if (!connected) {
+            p.failingSince = undefined;
+            continue;
+          }
+          p.failingSince ??= this.now();
+          if (this.now() - p.failingSince < GIVE_UP_RESTORING_MS) continue;
+          this.pending.delete(id);
+          changed = true;
+          this.safeSend(`Watch ${id} (${stored.event}) could not be restored after a restart and will not fire: ${p.error} Create it again with watch_event if you still need it.`, {
+            event: 'watch_lost',
+            watch_id: id,
+          });
+        }
+      }
+    } finally {
+      this.retrying = false;
+    }
+    if (changed) this.persist();
   }
 
   async add(input: WatchInput, source: Watch['source'] = 'agent'): Promise<Watch> {
-    if (this.entries.size >= MAX_WATCHES) {
+    if (this.entries.size + this.pending.size >= MAX_WATCHES) {
       throw new EventsError(ERR.ResourceExhausted, `There are already ${MAX_WATCHES} watches. Remove some with unwatch_event (see list_watches).`, {
         limit: 'watches',
         max: MAX_WATCHES,
@@ -149,13 +284,20 @@ export class ChannelBridge {
       ...(minutes !== undefined ? { expiresAt: this.now() + minutes * 60_000 } : {}),
       source,
     };
+    await this.activate(watch, input.arguments);
+    if (source === 'agent') this.persist();
+    return watch;
+  }
+
+  /** Subscribes a watch and starts its expiry. Throws, leaving nothing behind, if the subscription is refused. */
+  private async activate(watch: Watch, rawArgs: unknown): Promise<void> {
     const entry: Entry = { watch };
     // Reserve the slot first so concurrent adds cannot exceed the limit, then subscribe.
     this.entries.set(watch.id, entry);
     try {
       entry.stop = await this.deps.subscribe(
-        input.event,
-        input.arguments,
+        watch.event,
+        rawArgs,
         (e) => this.onEvent(e, watch),
         (reason) => {
           if (!this.remove(watch.id)) return;
@@ -172,16 +314,27 @@ export class ChannelBridge {
     if (!this.entries.has(watch.id)) {
       // Removed while subscribing.
       entry.stop();
-      return watch;
+      return;
     }
     if (watch.expiresAt !== undefined) {
       entry.expiry = this.setTimer(() => this.remove(watch.id), Math.max(0, watch.expiresAt - this.now()));
       entry.expiry.unref?.();
     }
-    return watch;
   }
 
   remove(id: string): boolean {
+    if (this.pending.delete(id)) {
+      this.persist();
+      return true;
+    }
+    const source = this.entries.get(id)?.watch.source;
+    if (!this.drop(id)) return false;
+    if (source === 'agent') this.persist();
+    return true;
+  }
+
+  /** Stops one active watch, without touching what is saved. */
+  private drop(id: string): boolean {
     const entry = this.entries.get(id);
     if (!entry) return false;
     entry.stop?.();
@@ -190,14 +343,52 @@ export class ChannelBridge {
     return true;
   }
 
+  /** Active watches, followed by the saved ones that are not active yet. */
   list(): Watch[] {
-    return [...this.entries.values()].map((e) => e.watch);
+    const waiting = [...this.pending.values()].map(
+      ({ stored, error }): Watch => ({
+        id: stored.id,
+        event: stored.event,
+        args: stored.arguments ?? {},
+        ...(stored.note ? { note: stored.note } : {}),
+        ...(stored.once ? { once: true } : {}),
+        ...(stored.expiresAt !== undefined ? { expiresAt: stored.expiresAt } : {}),
+        source: 'agent',
+        pending: error,
+      }),
+    );
+    // A watch that is being created again is in both places for a moment.
+    return [...[...this.entries.values()].map((e) => e.watch).filter((w) => !this.pending.has(w.id)), ...waiting];
   }
 
+  /** Stops everything. What was saved stays saved: this is a shutdown, not the agent losing interest. */
   stop(): void {
-    for (const id of [...this.entries.keys()]) this.remove(id);
+    this.stopped = true;
+    for (const id of [...this.entries.keys()]) this.drop(id);
     if (this.flush) this.clearTimer(this.flush);
     this.flush = undefined;
+  }
+
+  private persist(): void {
+    if (!this.deps.store || this.stopped) return;
+    const active = [...this.entries.values()]
+      .map((e) => e.watch)
+      .filter((w) => w.source === 'agent' && !this.pending.has(w.id))
+      .map(
+        (w): StoredWatch => ({
+          id: w.id,
+          event: w.event,
+          ...(Object.keys(w.args).length ? { arguments: w.args } : {}),
+          ...(w.note ? { note: w.note } : {}),
+          ...(w.once ? { once: true } : {}),
+          ...(w.expiresAt !== undefined ? { expiresAt: w.expiresAt } : {}),
+        }),
+      );
+    try {
+      this.deps.store.save({ nextId: this.nextId, watches: [...active, ...[...this.pending.values()].map((p) => p.stored)] });
+    } catch {
+      // The watch works in memory either way.
+    }
   }
 
   private onEvent(e: WakeEvent, watch: Watch): void {
@@ -282,6 +473,7 @@ function describeWatch(w: Watch, now: number): string {
   if (w.once) parts.push('once');
   if (w.expiresAt !== undefined) parts.push(`expires in ${Math.max(1, Math.round((w.expiresAt - now) / 60_000))} min`);
   if (w.source === 'config') parts.push('from config');
+  if (w.pending) parts.push(`NOT ACTIVE YET: ${w.pending}`);
   if (w.note) parts.push(`note: ${w.note}`);
   return parts.join(' | ');
 }

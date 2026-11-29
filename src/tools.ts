@@ -91,6 +91,7 @@ export function listEventTypes(): string {
     'state.held: a characteristic stayed at one value, e.g. a door open 10 min. args, all required: accessory, characteristic, equals, forSeconds',
     'accessory.changed: any other change (lights, switches, readings). args: accessory, room, characteristic',
     'All but state.held also take includeAgentCaused (default false): also report ordinary changes made by agents.',
+    'All take during: "HH:MM-HH:MM" (server local time, may cross midnight): only inside that window, e.g. "23:00-07:00".',
     'Example: {"event":"sensor.triggered","arguments":{"kinds":["contact"],"accessory":"Front Door"}}',
   ].join('\n');
 }

@@ -21,7 +21,7 @@ export const WATCH_TOOL_DEFS: WatchToolDef[] = [
     description: 'Be woken later when a home event happens, even if you are idle. Add a note saying what to do then: it comes back with the event.',
     schema: z.object({
       ...eventArgs,
-      note: z.string().optional().describe('Your reminder, e.g. "If after 23:00, tell the user the door is open".'),
+      note: z.string().optional().describe('Your reminder, e.g. "Tell the user the door is open".'),
       once: z.boolean().optional().describe('Remove after the first event.'),
       expiresInMinutes: z.number().positive().max(10080).optional(),
     }),
