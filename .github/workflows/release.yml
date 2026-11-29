@@ -29,8 +29,6 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Work out the version
         id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(node -p "require('./package.json').version")"
           if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
@@ -38,7 +36,10 @@ jobs:
             exit 1
           fi
           # If this version was already tagged, it was tagged on one commit, and that is the only one it is built from.
-          released="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha 2>/dev/null || true)"
+          # Asked of git itself: no tag gives no lines, and a lookup that fails stops the run here.
+          # An annotated tag has a second line, "^{}", with the commit it points to; it sorts last.
+          refs="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")"
+          released="$(awk 'END { print $1 }' <<<"$refs")"
           if [ -n "$released" ] && [ "$released" != "$GITHUB_SHA" ]; then
             echo "$tag was already released from commit $released; this run is on $GITHUB_SHA." >&2
             echo "To finish that release, run this workflow on the tag $tag. To release this code, raise the version in package.json." >&2
@@ -69,6 +70,7 @@ jobs:
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             echo "No NPM_TOKEN secret: skipping the npm publication. The tarball is attached to the GitHub release."
@@ -76,8 +78,14 @@ jobs:
           fi
           name="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
-          if npm view "$name@$version" version >/dev/null 2>&1; then
+          if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
             echo "$name@$version is already on npm."
             exit 0
           fi
-          npm publish --provenance --access public
+          # npm attests where a package was built only when the repository is public, and refuses to
+          # publish with that attestation from a private one.
+          if [ "$PRIVATE_REPO" = "false" ]; then
+            npm publish --provenance --access public
+          else
+            npm publish --access public
+          fi
