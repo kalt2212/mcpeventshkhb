@@ -8,7 +8,7 @@ export interface Config {
   username: string;
   password: string;
   /** Shared server: bearer token → agent. */
-  http?: { host: string; port: number; agents: Map<string, Agent> };
+  http?: { host: string; port: number; agents: Map<string, Agent>; publicHosts: string[] };
   /** Bridge mode: this process is a client of a shared server instead of talking to Homebridge. */
   bridge?: { url: string; token: string };
   /** Who a direct stdio connection is. */
@@ -40,6 +40,13 @@ Options:
   --host <addr>              HTTP bind address (default 127.0.0.1)
   --port <n>                 HTTP port (default 8765)
   --connect <url>            bridge into a shared server, e.g. http://127.0.0.1:8765/mcp
+
+Opening the shared server to cloud-hosted agents (ChatGPT, Grok). OFF by default:
+  --public-host <hostname>   the public hostname your HTTPS tunnel gives this server (repeatable).
+                             Enables webhook event delivery and token-in-URL access (/mcp/<token>).
+                             Agents arriving by URL are read-only unless allowed below.
+  --allow-cloud-control      let the single default agent keep its role when it arrives by URL
+                             (with "agents" in the config file, set "cloudControl": true per agent)
   --help
 `;
 
@@ -62,6 +69,8 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
   let allowSecurityControl = false;
   let agentName = 'local';
   let connect: string | undefined;
+  const publicHosts: string[] = [];
+  let allowCloudControl = false;
 
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
@@ -76,6 +85,13 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
     else if (flag === '--agent') {
       agentName = value();
       if (!AGENT_NAME.test(agentName)) fail('--agent must be 1-32 letters, digits, "-" or "_".');
+    } else if (flag === '--allow-cloud-control') allowCloudControl = true;
+    else if (flag === '--public-host') {
+      const h = value().toLowerCase();
+      if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(h) || !h.includes('.')) {
+        fail('--public-host must be a bare hostname such as casa.example.com (no scheme, port or path).');
+      }
+      publicHosts.push(h);
     } else if (flag === '--connect') {
       connect = value();
       if (!/^https?:\/\//.test(connect)) fail('--connect must be an http:// or https:// URL, e.g. http://127.0.0.1:8765/mcp.');
@@ -102,14 +118,16 @@ export function loadConfig(argv: string[], env: NodeJS.ProcessEnv, readFile: (pa
   const password = env.HOMEBRIDGE_PASSWORD || fail(`HOMEBRIDGE_PASSWORD is not set.\n\n${USAGE}`);
 
   const config: Config = { url, username, password, agent: { name: agentName, role }, protectedAccessories: [], numericSteps: {}, watches: [] };
-  if (http) config.http = { host, port, agents: new Map() };
+  if (publicHosts.length && !http) fail('--public-host only applies to the shared server; add --http.');
+  if (allowCloudControl && !publicHosts.length) fail('--allow-cloud-control only applies together with --public-host.');
+  if (http) config.http = { host, port, agents: new Map(), publicHosts };
   if (configPath) readConfigFile(configPath, readFile, config, env, http);
 
   if (config.http && config.http.agents.size === 0) {
     if (!token || token.length < 16) {
       fail(`--http needs HOMEBRIDGE_EVENTS_TOKEN set to ${tokenHelp}, or an "agents" list in the config file.`);
     }
-    config.http.agents.set(token, { name: 'default', role });
+    config.http.agents.set(token, { name: 'default', role, ...(allowCloudControl ? { cloudControl: true } : {}) });
   }
   return config;
 }
@@ -157,7 +175,8 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
       agents.forEach((a, i) => {
         const where = `Config file ${configPath}: agents[${i}]`;
         if (!isRecord(a)) fail(`${where} must be an object with "name", "tokenEnv" and "role".`);
-        const { name, tokenEnv, role } = a;
+        const { name, tokenEnv, role, cloudControl } = a;
+        if (cloudControl !== undefined && typeof cloudControl !== 'boolean') fail(`${where}.cloudControl must be true or false.`);
         if (typeof name !== 'string' || !AGENT_NAME.test(name)) fail(`${where}.name must be 1-32 letters, digits, "-" or "_".`);
         if (names.has(name)) fail(`${where}: the name "${name}" is used twice.`);
         if (!ROLES.includes(role as Role)) fail(`${where}.role must be one of: ${ROLES.join(', ')}.`);
@@ -168,7 +187,7 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
         if (!secret || secret.length < 16) fail(`${where}: environment variable ${tokenEnv} must hold a secret of at least 16 characters.`);
         if (config.http!.agents.has(secret)) fail(`${where}: ${tokenEnv} holds the same token as another agent; every agent needs its own.`);
         names.add(name);
-        config.http!.agents.set(secret, { name, role: role as Role });
+        config.http!.agents.set(secret, { name, role: role as Role, ...(cloudControl ? { cloudControl: true } : {}) });
       });
     }
   }

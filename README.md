@@ -15,7 +15,8 @@ Homebridge ──▶ homebridge-events-mcp ──▶ agente
                   note: si es después de las 23:00, avisa a Adri"
 ```
 
-Todo ocurre en tu red local. No hay nube, ni cuenta, ni URL pública.
+Por defecto todo ocurre en tu red local: no hay nube, ni cuenta, ni URL
+pública. Abrirlo a agentes en la nube es una opción aparte que activas tú.
 
 Está pensado para **varios agentes a la vez, de cualquier LLM**: comparten la
 misma casa, cada uno con su identidad y sus permisos, y se reparten los eventos
@@ -120,8 +121,8 @@ Tres familias, con una diferencia que importa: **dónde corre el agente**.
 | **opencode** | Tu máquina | stdio o HTTP con cabecera | **Probado**: opencode 1.19.6 conecta por ambos |
 | OpenClaw | Tu máquina | stdio o HTTP | Sin probar; su documentación admite ambos |
 | Hermes Agent | Tu máquina | stdio o HTTP con cabecera | Sin probar; su documentación admite ambos |
-| Grok (grok.com y API de xAI) | Nube | HTTP público | **No funciona tal cual**: exige un servidor accesible desde internet |
-| ChatGPT | Nube | HTTPS público; eventos solo por webhook | **No funciona tal cual**: exige internet y el modo webhook |
+| Grok (grok.com y API de xAI) | Nube | URL pública con el token en la ruta | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra Grok real** |
+| ChatGPT | Nube | URL pública con el token en la ruta; eventos por webhook | Requiere el [modo público](#agentes-en-la-nube-chatgpt-y-grok); **sin probar contra ChatGPT real** |
 
 **OpenRouter y NVIDIA no son clientes**: son proveedores de modelos. No se
 conectan a un servidor MCP; lo hace el programa agente. Cualquier agente de la
@@ -129,8 +130,8 @@ tabla que corra en tu máquina funciona con los modelos que le configures, sean
 de OpenRouter, de NVIDIA o de quien sea. A este servidor le da igual el modelo.
 
 Los agentes que corren en tu máquina usan las herramientas, incluida
-`wait_for_event`. Solo Claude Code tiene además canal para que el evento le
-llegue estando inactivo.
+`wait_for_event`. Para que el evento llegue con el agente inactivo hay dos
+vías: el canal (Claude Code) y el webhook de MCP Events (ChatGPT).
 
 ### opencode
 
@@ -188,6 +189,57 @@ Según su documentación (sin probar aquí):
 openclaw mcp add casa --command node --arg /ruta/a/mcpeventshkhb/dist/cli.js
 openclaw mcp doctor casa --probe
 ```
+
+## Agentes en la nube: ChatGPT y Grok
+
+ChatGPT y Grok no corren en tu máquina, así que solo pueden usar este servidor
+si es **accesible desde internet**. Eso es exponer tu casa: está **apagado por
+defecto** y conviene entender qué activa antes de usarlo.
+
+```bash
+export HOMEBRIDGE_EVENTS_TOKEN="$(openssl rand -hex 32)"
+node dist/cli.js --http --port 8765 --public-host casa.tudominio.com
+```
+
+`--public-host` es el nombre público que te da tu túnel HTTPS (Cloudflare
+Tunnel, Tailscale Funnel o similar), que montas tú apuntando a
+`http://127.0.0.1:8765`. El servidor no abre ningún puerto hacia fuera por sí
+mismo. Con esa opción se activan tres cosas:
+
+1. **Token en la URL.** Los conectores propios de ChatGPT solo admiten "sin
+   autenticación" u OAuth, no una cabecera con token. Por eso, en modo público,
+   el agente puede identificarse con su token como último tramo de la ruta:
+
+   ```
+   https://casa.tudominio.com/mcp/<token de al menos 32 caracteres>
+   ```
+
+   Esa URL **es una contraseña**: quien la conozca actúa como ese agente.
+2. **Solo lectura por esa vía.** Un agente que entra por URL queda en rol
+   `read`, tenga el rol que tenga, salvo que lo permitas expresamente con
+   `"cloudControl": true` en su entrada de `agents` (o `--allow-cloud-control`
+   si usas un único token). Así, por defecto, desde internet se puede mirar y
+   recibir eventos, no accionar nada.
+3. **Entrega por webhook** (`events/subscribe`), que es el único modo de MCP
+   Events que usa ChatGPT. Cada suscripción se verifica antes de enviar nada,
+   cada envío va firmado (Standard Webhooks), se reintenta con espera creciente
+   y nunca se entrega a direcciones de tu red local ni se siguen redirecciones.
+
+En ChatGPT: añade un conector MCP propio con esa URL y autenticación "sin
+autenticación". En Grok: añade el conector en grok.com/connectors con la misma
+URL, o pásala como `server_url` en la API de xAI.
+
+Lo que debes saber:
+
+- **No está probado contra ChatGPT ni Grok reales.** Está construido según su
+  documentación y probado contra un receptor HTTPS propio que verifica firmas.
+- No he encontrado que Grok admita MCP Events: usará las herramientas, incluida
+  `wait_for_event`. Los clientes en la nube suelen cortar llamadas largas, así
+  que conviene pedirle esperas cortas (30 s).
+- Las suscripciones webhook viven en memoria y caducan (1 hora por defecto,
+  24 como máximo) si el cliente no las renueva; se pierden al reiniciar.
+- Los nombres de tus accesorios y lo que pasa en tu casa salen hacia los
+  servidores de esos proveedores.
 
 ## Varios agentes compartiendo la casa
 
@@ -279,8 +331,9 @@ suscribe con `events/poll` o `events/stream`, o usa `wait_for_event`.
 Si lo abres a la red con `--host`, los tokens viajan por HTTP sin cifrar: hazlo
 solo en una red de confianza o pon TLS delante.
 
-El modo webhook de MCP Events (el que usa ChatGPT) **no** está soportado: exige
-una URL pública, que es justo lo que este proyecto evita.
+El modo webhook de MCP Events (el que usa ChatGPT) solo se ofrece en
+[modo público](#agentes-en-la-nube-chatgpt-y-grok), porque exige una URL
+pública.
 
 ## Eventos
 
@@ -413,9 +466,9 @@ puede accionar antes de dejarlo sin supervisión.
 - Las habitaciones son las de la distribución de la interfaz de Homebridge, no
   las de la app Casa. Si no has organizado esa distribución, el filtro `room` no
   casará con nada.
-- Sin HomeKit nativo y sin modo webhook. Los clientes que solo implementan MCP
-  Events por webhook (hoy, ChatGPT) entran por las herramientas, no por eventos
-  nativos.
+- Sin HomeKit nativo.
+- El modo público (ChatGPT, Grok) no está probado contra esos servicios, y la
+  autenticación es un token en la URL, no OAuth.
 - Las reclamaciones y la autoría viven en memoria, como los eventos.
 - Un accesorio eliminado de Homebridge sigue apareciendo hasta 10 minutos (o
   hasta la siguiente reconexión posterior), para no perder cambios durante un

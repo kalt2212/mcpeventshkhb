@@ -6,6 +6,7 @@ import { createMcpHandler, hostHeaderValidationResponse, localhostAllowedHostnam
 import type { Agent } from './agents.js';
 import type { Hub } from './hub.js';
 import { buildServer } from './mcp/server.js';
+import type { WebhookManager } from './webhook.js';
 
 export interface HttpOptions {
   host: string;
@@ -14,19 +15,47 @@ export interface HttpOptions {
   agents: Map<string, Agent>;
   version: string;
   log?: (message: string) => void;
+  /**
+   * Opens the server to cloud-hosted clients. These are the public hostnames
+   * it is reachable under (the tunnel's), used to validate the Host header.
+   * In this mode a client may also authenticate with its token in the URL
+   * path (`/mcp/<token>`), because some cloud clients cannot send a header.
+   */
+  publicHosts?: string[];
+  webhooks?: WebhookManager;
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
-/** Finds the agent for a bearer token without leaking, through timing, how close a wrong token was. */
-function authenticate(header: string | undefined, agents: Map<string, Agent>): Agent | undefined {
-  const given = Buffer.from(header ?? '');
+/** Finds the agent for a credential without leaking, through timing, how close a wrong one was. */
+function match(given: string, agents: Map<string, Agent>, prefix: string): Agent | undefined {
+  const got = Buffer.from(given);
   let found: Agent | undefined;
   for (const [token, agent] of agents) {
-    const expected = Buffer.from(`Bearer ${token}`);
-    if (given.length === expected.length && timingSafeEqual(given, expected)) found = agent;
+    const expected = Buffer.from(`${prefix}${token}`);
+    if (got.length === expected.length && timingSafeEqual(got, expected)) found = agent;
   }
   return found;
+}
+
+/** A token must be this long before it may travel in a URL, where it is easier to leak. */
+export const MIN_URL_TOKEN_LENGTH = 32;
+
+/**
+ * Authenticates a request. A bearer header always works. In public mode the
+ * token may instead be the last path segment; an agent that arrives that way
+ * is read-only unless its owner explicitly allowed cloud control.
+ */
+function authenticate(req: IncomingMessage, agents: Map<string, Agent>, publicMode: boolean): { agent: Agent; path: string } | undefined {
+  const path = (req.url ?? '/').split('?')[0] ?? '/';
+  const byHeader = match(req.headers.authorization ?? '', agents, 'Bearer ');
+  if (byHeader) return { agent: byHeader, path };
+  if (!publicMode) return undefined;
+  const m = /^\/mcp\/([^/]+)\/?$/.exec(path);
+  if (!m || m[1]!.length < MIN_URL_TOKEN_LENGTH) return undefined;
+  const byPath = match(decodeURIComponent(m[1]!), agents, '');
+  if (!byPath) return undefined;
+  return { agent: byPath.cloudControl ? byPath : { ...byPath, role: 'read' }, path: '/mcp' };
 }
 
 /**
@@ -37,19 +66,23 @@ function authenticate(header: string | undefined, agents: Map<string, Agent>): A
 export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
   const log = opts.log ?? (() => {});
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(opts.host);
+  const publicHosts = opts.publicHosts ?? [];
+  const publicMode = publicHosts.length > 0;
+  const allowedHosts = [...localhostAllowedHostnames(), ...publicHosts];
   const handler = createMcpHandler((ctx) => {
     const agent = (ctx.authInfo?.extra as { agent?: Agent } | undefined)?.agent;
     if (!agent) throw new Error('request reached the MCP handler without an authenticated agent');
-    return buildServer(hub, { version: opts.version, agent });
+    return buildServer(hub, { version: opts.version, agent, ...(opts.webhooks ? { webhooks: opts.webhooks } : {}) });
   });
 
   const respond = async (req: IncomingMessage, res: ServerResponse) => {
-    const agent = authenticate(req.headers.authorization, opts.agents);
-    if (!agent) {
+    const auth = authenticate(req, opts.agents, publicMode);
+    if (!auth) {
       res.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' });
       res.end(JSON.stringify({ error: 'Missing or wrong bearer token.' }));
       return;
     }
+    const { agent } = auth;
     const abort = new AbortController();
     res.on('close', () => abort.abort());
 
@@ -67,14 +100,15 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v);
     const hasBody = chunks.length > 0 && req.method !== 'GET' && req.method !== 'HEAD';
-    const request = new Request(`http://${req.headers.host ?? `${opts.host}:${opts.port}`}${req.url ?? '/'}`, {
+    // The token never reaches the MCP layer: a path-authenticated request is rewritten to plain /mcp.
+    const request = new Request(`http://${req.headers.host ?? `${opts.host}:${opts.port}`}${auth.path}`, {
       method: req.method ?? 'GET',
       headers,
       ...(hasBody ? { body: Buffer.concat(chunks) } : {}),
       signal: abort.signal,
     });
     // Guards against DNS rebinding when listening on loopback.
-    const rejected = loopback ? hostHeaderValidationResponse(request, localhostAllowedHostnames()) : undefined;
+    const rejected = loopback || publicMode ? hostHeaderValidationResponse(request, allowedHosts) : undefined;
     const response =
       rejected ??
       (await handler.fetch(request, {
@@ -110,6 +144,7 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     server,
     port,
     close: async () => {
+      opts.webhooks?.stop();
       await handler.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

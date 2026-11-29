@@ -77,7 +77,7 @@ export interface EventType {
   description: string;
   inputSchema: Record<string, unknown>;
   payloadSchema: Record<string, unknown>;
-  delivery: ['poll', 'push'];
+  delivery: Array<'poll' | 'push' | 'webhook'>;
 }
 
 export const EVENT_TYPES: EventType[] = [
@@ -134,6 +134,11 @@ export const EVENT_TYPES: EventType[] = [
     delivery: ['poll', 'push'],
   },
 ];
+
+/** The catalog as advertised to a client; webhook delivery is only offered when the server is set up for it. */
+export function eventTypes(webhook: boolean): EventType[] {
+  return webhook ? EVENT_TYPES.map((t) => ({ ...t, delivery: ['poll', 'push', 'webhook'] })) : EVENT_TYPES;
+}
 
 const ALLOWED: Record<EventName, string[]> = {
   'sensor.triggered': ['kinds', 'accessory', 'room', 'includeAgentCaused'],

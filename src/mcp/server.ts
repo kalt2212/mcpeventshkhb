@@ -4,6 +4,7 @@ import type { Agent } from '../agents.js';
 import { CHANNEL_INSTRUCTIONS, type ChannelBridge } from '../channel.js';
 import type { Hub } from '../hub.js';
 import { claimEvent, getAccessory, listAccessories, listEventTypes, recentEvents, setAccessory, waitForEvent } from '../tools.js';
+import type { WebhookManager } from '../webhook.js';
 import { attachEvents } from './events.js';
 import { eventArgs, WATCH_TOOL_DEFS } from './watchTools.js';
 
@@ -25,6 +26,8 @@ export interface BuildOptions {
   version: string;
   /** Who is on the other end of this connection. */
   agent: Agent;
+  /** Webhook delivery, when the server is open to the internet. */
+  webhooks?: WebhookManager;
   /** Present on stdio, where the server also acts as a Claude Code channel. */
   channel?: ChannelBridge;
 }
@@ -121,6 +124,6 @@ export function buildServer(hub: Hub, opts: BuildOptions): McpServer {
     }
   }
 
-  attachEvents(mcp, hub);
+  attachEvents(mcp, hub, { agent, ...(opts.webhooks ? { webhooks: opts.webhooks } : {}) });
   return mcp;
 }

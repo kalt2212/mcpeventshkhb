@@ -1,9 +1,11 @@
 import { ProtocolError, type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { ERR, EVENT_TYPES, EventsError, type Subscription } from '../catalog.js';
+import type { Agent } from '../agents.js';
+import { ERR, eventTypes, EventsError, type Subscription } from '../catalog.js';
 import type { Hub } from '../hub.js';
 import { matches } from '../match.js';
 import type { HomeEvent } from '../types.js';
+import type { SubscribeParams, WebhookManager } from '../webhook.js';
 
 export const EVENTS_EXTENSION = 'io.modelcontextprotocol/events';
 export const SUBSCRIPTION_ID_KEY = 'io.modelcontextprotocol/subscriptionId';
@@ -33,11 +35,15 @@ export interface EventsOptions {
   heartbeatMs?: number;
   /** Bounds for a client-suggested heartbeat. */
   heartbeatBounds?: [number, number];
+  /** Present when the server is reachable from the internet and offers webhook delivery. */
+  webhooks?: WebhookManager;
+  /** The authenticated caller; webhook subscriptions are scoped to it. */
+  agent?: Agent;
 }
 
 /**
- * Serves the MCP Events extension (SEP-3415, beta) in poll and push modes.
- * Webhook mode is deliberately not offered: this server is local-only.
+ * Serves the MCP Events extension (SEP-3415, beta): poll and push always, and
+ * webhook delivery only when the owner has opened the server to the internet.
  */
 export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {}): void {
   const server = mcp.server;
@@ -52,7 +58,8 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
     }
   };
 
-  server.setRequestHandler('events/list', { params: AnyParams }, () => ({ resultType: 'complete', events: EVENT_TYPES }));
+  const { webhooks, agent } = opts;
+  server.setRequestHandler('events/list', { params: AnyParams }, () => ({ resultType: 'complete', events: eventTypes(webhooks !== undefined) }));
 
   server.setRequestHandler('events/poll', { params: PollParams }, (params) => {
     const sub = subscribe(params);
@@ -143,14 +150,25 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
     return { resultType: 'complete', _meta };
   });
 
-  const webhookUnsupported = () => {
-    throw new ProtocolError(ERR.Unsupported, 'Webhook delivery is not offered by this server; it is local-only. Use events/poll or events/stream.', {
+  const webhookUnsupported = (): never => {
+    throw new ProtocolError(ERR.Unsupported, 'Webhook delivery is not enabled on this server (it is local-only unless started with --public-host). Use events/poll or events/stream.', {
       feature: 'deliveryMode',
       value: 'webhook',
     });
   };
-  server.setRequestHandler('events/subscribe', { params: AnyParams }, webhookUnsupported);
-  server.setRequestHandler('events/unsubscribe', { params: AnyParams }, webhookUnsupported);
+  const withWebhooks = async <T>(run: (w: WebhookManager, a: Agent) => T | Promise<T>): Promise<T> => {
+    if (!webhooks) return webhookUnsupported();
+    if (!agent) throw new ProtocolError(ERR.Forbidden, 'Webhook subscriptions need an authenticated agent.');
+    try {
+      return await run(webhooks, agent);
+    } catch (e) {
+      throw toProtocolError(e);
+    }
+  };
+  server.setRequestHandler('events/subscribe', { params: AnyParams }, (params) => withWebhooks((w, a) => w.subscribe(a, (params ?? {}) as unknown as SubscribeParams)));
+  server.setRequestHandler('events/unsubscribe', { params: AnyParams }, (params) =>
+    withWebhooks((w, a) => w.unsubscribe(a, (params ?? {}) as unknown as Parameters<WebhookManager['unsubscribe']>[1])),
+  );
 
   server.registerCapabilities({ extensions: { [EVENTS_EXTENSION]: {} } });
 }

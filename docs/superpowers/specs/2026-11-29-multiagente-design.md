@@ -129,3 +129,38 @@ La autoría es una heurística por ventana de tiempo: un cambio físico idéntic
 al que acaba de pedir un agente, dentro de esos 10 segundos, se atribuirá al
 agente. Se acepta: el efecto es no despertar a otros por un cambio que de todos
 modos coincide con lo que el agente pidió.
+
+## Ampliación: agentes en la nube (ChatGPT, Grok)
+
+Estado: pedido por el autor ("sobre todo con ChatGPT y Grok y opencode y
+OpenRouter y NVIDIA").
+
+Hechos comprobados:
+
+- opencode, OpenClaw y Hermes Agent corren en la máquina del usuario y admiten
+  stdio y HTTP con cabecera. opencode 1.19.6 se ha probado contra este servidor.
+- OpenRouter y NVIDIA son proveedores de modelos, no clientes MCP.
+- ChatGPT y Grok corren en la nube: exigen un servidor accesible desde internet.
+- Los conectores propios de ChatGPT admiten "sin autenticación" u OAuth, no un
+  token en cabecera. ChatGPT solo usa MCP Events en modo webhook.
+- No se ha encontrado soporte de MCP Events en Grok.
+
+Decisiones (mías):
+
+- **Modo público opcional**, apagado por defecto, activado con
+  `--public-host <nombre>`. El servidor nunca abre nada hacia fuera; el túnel
+  HTTPS lo monta el usuario.
+- **Token en la ruta** (`/mcp/<token>`, mínimo 32 caracteres) en vez de OAuth:
+  es lo único que ChatGPT acepta sin implementar un servidor de autorización.
+  Es más débil que una cabecera (una URL se filtra con más facilidad) y así se
+  documenta.
+- **Solo lectura por defecto** para quien entra por URL; `cloudControl` lo
+  levanta por agente.
+- **Entrega webhook** según SEP-3415: verificación por desafío, firma Standard
+  Webhooks, reintentos con espera creciente, suspensión tras fallos repetidos,
+  `webhook-id` igual a `eventId` (lo que esperan los clientes actuales) y
+  protección SSRF (solo https, resolución previa, solo direcciones públicas,
+  conexión a la dirección comprobada, sin redirecciones).
+- Suscripciones en memoria con caducidad; no se concede "sin caducidad".
+
+No verificado: ChatGPT y Grok reales.

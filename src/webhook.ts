@@ -1,0 +1,525 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { request } from 'node:https';
+import { isIP } from 'node:net';
+import type { Agent } from './agents.js';
+import { ERR, EventsError, type Subscription } from './catalog.js';
+import { isPriority } from './engine.js';
+import type { Hub } from './hub.js';
+import { matches } from './match.js';
+import type { HomeEvent } from './types.js';
+
+export const CALLBACK_ENDPOINT_ERROR = -32027;
+
+export type FailureReason = 'connection_refused' | 'timeout' | 'tls_error' | 'http_4xx' | 'http_5xx' | 'challenge_failed';
+
+/** A delivery failure reduced to a category, so a callback URL can never be used as a response oracle. */
+export class DeliveryError extends Error {
+  constructor(public readonly reason: FailureReason) {
+    super(reason);
+  }
+}
+
+export interface PostResult {
+  status: number;
+  body: string;
+}
+
+export type Post = (url: string, headers: Record<string, string>, body: string) => Promise<PostResult>;
+
+/* ------------------------------------------------------------------ */
+/* Callback URL safety                                                 */
+/* ------------------------------------------------------------------ */
+
+function v4ToInt(ip: string): number {
+  return ip.split('.').reduce((n, part) => n * 256 + Number(part), 0);
+}
+
+const V4_BLOCKED: Array<[string, number]> = [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 3],
+];
+
+/** True only for addresses that are routable on the public internet. */
+export function isPublicAddress(ip: string): boolean {
+  const kind = isIP(ip);
+  if (kind === 4) {
+    const n = v4ToInt(ip);
+    return !V4_BLOCKED.some(([base, bits]) => {
+      const size = 2 ** (32 - bits);
+      const start = v4ToInt(base);
+      return n >= start && n < start + size;
+    });
+  }
+  if (kind === 6) {
+    const lower = ip.toLowerCase();
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
+    if (mapped) return isPublicAddress(mapped[1]!);
+    if (lower === '::' || lower === '::1') return false;
+    // Only global unicast (2000::/3) is public; that excludes fc00::/7, fe80::/10, ff00::/8 and the rest.
+    const first = parseInt(lower.split(':')[0] || '0', 16);
+    if (first < 0x2000 || first > 0x3fff) return false;
+    return !lower.startsWith('2001:db8');
+  }
+  return false;
+}
+
+/** A callback URL must be plain https with no credentials. Throws EventsError(InvalidParams). */
+export function parseCallbackUrl(raw: unknown): URL {
+  let url: URL;
+  try {
+    if (typeof raw !== 'string') throw new Error('not a string');
+    url = new URL(raw);
+  } catch {
+    throw new EventsError(ERR.InvalidParams, 'delivery.url must be a valid https URL.');
+  }
+  if (url.protocol !== 'https:') throw new EventsError(ERR.InvalidParams, 'delivery.url must use https.');
+  if (url.username || url.password) throw new EventsError(ERR.InvalidParams, 'delivery.url must not contain credentials.');
+  return url;
+}
+
+/** Decodes a Standard Webhooks secret: `whsec_` + base64 of 24 to 64 bytes. Throws EventsError(InvalidParams). */
+export function parseSecret(raw: unknown): Buffer {
+  const bad = () => new EventsError(ERR.InvalidParams, 'delivery.secret must be "whsec_" followed by the base64 encoding of 24 to 64 random bytes.');
+  if (typeof raw !== 'string' || !raw.startsWith('whsec_')) throw bad();
+  const encoded = raw.slice(6);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw bad();
+  const key = Buffer.from(encoded, 'base64');
+  if (key.length < 24 || key.length > 64) throw bad();
+  return key;
+}
+
+export function sign(key: Buffer, id: string, timestampSeconds: number, body: string): string {
+  return `v1,${createHmac('sha256', key).update(`${id}.${timestampSeconds}.${body}`).digest('base64')}`;
+}
+
+export interface SafePostOptions {
+  timeoutMs?: number;
+  /** Tests only: deliver to loopback and trust a test certificate. Never set from configuration. */
+  unsafeForTests?: { allowPrivateAddresses: boolean; ca?: string };
+}
+
+/**
+ * POSTs to a callback URL without letting it reach into the local network:
+ * the hostname is resolved first, every address must be public, the request
+ * connects to exactly the address that was checked, and redirects are never
+ * followed.
+ */
+export function createSafePost(opts: SafePostOptions = {}): Post {
+  const timeoutMs = opts.timeoutMs ?? 10_000;
+  const allowPrivate = opts.unsafeForTests?.allowPrivateAddresses === true;
+  return async (rawUrl, headers, body) => {
+    const url = parseCallbackUrl(rawUrl);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    let addresses: Array<{ address: string; family: number }>;
+    try {
+      addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await dnsLookup(host, { all: true });
+    } catch {
+      throw new DeliveryError('connection_refused');
+    }
+    if (addresses.length === 0 || (!allowPrivate && addresses.some((a) => !isPublicAddress(a.address)))) {
+      throw new DeliveryError('connection_refused');
+    }
+    const target = addresses[0]!;
+    return new Promise<PostResult>((resolve, reject) => {
+      const req = request(
+        {
+          host: target.address,
+          servername: isIP(host) ? undefined : host,
+          port: url.port || 443,
+          path: `${url.pathname}${url.search}`,
+          method: 'POST',
+          headers: { ...headers, host: url.host, 'content-length': Buffer.byteLength(body) },
+          timeout: timeoutMs,
+          ...(opts.unsafeForTests?.ca ? { ca: opts.unsafeForTests.ca } : {}),
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          res.on('data', (c: Buffer) => {
+            size += c.length;
+            if (size <= 64 * 1024) chunks.push(c);
+          });
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+          res.on('error', () => reject(new DeliveryError('connection_refused')));
+        },
+      );
+      req.on('timeout', () => req.destroy(new DeliveryError('timeout')));
+      req.on('error', (e: NodeJS.ErrnoException) => {
+        if (e instanceof DeliveryError) return reject(e);
+        const code = e.code ?? '';
+        if (/CERT|TLS|SSL|ERR_TLS|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code)) return reject(new DeliveryError('tls_error'));
+        if (code === 'ETIMEDOUT') return reject(new DeliveryError('timeout'));
+        reject(new DeliveryError('connection_refused'));
+      });
+      req.end(body);
+    });
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Subscriptions                                                       */
+/* ------------------------------------------------------------------ */
+
+type Timer = ReturnType<typeof setTimeout>;
+
+interface WebhookSub {
+  id: string;
+  agent: string;
+  url: string;
+  sub: Subscription;
+  key: Buffer;
+  expiresAt: number;
+  active: boolean;
+  lastDeliveryAt?: number;
+  lastError?: FailureReason;
+  failedSince?: number;
+  consecutiveFailures: number;
+  inflight: Set<number>;
+  sent: number[];
+  prioritySent: Map<string, number[]>;
+  dropped: boolean;
+  stop: () => void;
+  expiry?: Timer;
+}
+
+export interface WebhookOptions {
+  post: Post;
+  now?: () => number;
+  /** Waits before the 2nd, 3rd… attempt of one event. */
+  retryDelaysMs?: number[];
+  defaultTtlMs?: number;
+  minTtlMs?: number;
+  maxTtlMs?: number;
+  maxPerAgent?: number;
+  /** Ordinary events per rolling minute per subscription; the rest are dropped and announced with a `gap` envelope. */
+  limitPerMinute?: number;
+  priorityPerAccessoryPerMinute?: number;
+  /** Failed events in a row before delivery is suspended until the next refresh. */
+  suspendAfter?: number;
+  setTimer?: (cb: () => void, ms: number) => Timer;
+  clearTimer?: (t: Timer) => void;
+  log?: (message: string) => void;
+}
+
+export interface SubscribeParams {
+  name: string;
+  arguments?: unknown;
+  delivery?: { mode?: unknown; url?: unknown; secret?: unknown };
+  cursor?: string | null;
+  maxAgeMs?: number;
+  ttlMs?: number | null;
+}
+
+function canonical(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+}
+
+const WINDOW_MS = 60_000;
+
+/**
+ * Webhook delivery for the MCP Events extension: the mode cloud-hosted
+ * clients (ChatGPT) use. Subscriptions are soft state with a TTL; a client
+ * that is still interested refreshes them.
+ */
+export class WebhookManager {
+  private subs = new Map<string, WebhookSub>();
+  private readonly post: Post;
+  private readonly now: () => number;
+  private readonly retryDelays: number[];
+  private readonly defaultTtl: number;
+  private readonly minTtl: number;
+  private readonly maxTtl: number;
+  private readonly maxPerAgent: number;
+  private readonly limit: number;
+  private readonly priorityLimit: number;
+  private readonly suspendAfter: number;
+  private readonly setTimer: (cb: () => void, ms: number) => Timer;
+  private readonly clearTimer: (t: Timer) => void;
+  private readonly log: (message: string) => void;
+
+  constructor(
+    private readonly hub: Hub,
+    opts: WebhookOptions,
+  ) {
+    this.post = opts.post;
+    this.now = opts.now ?? Date.now;
+    this.retryDelays = opts.retryDelaysMs ?? [5_000, 30_000, 120_000];
+    this.defaultTtl = opts.defaultTtlMs ?? 60 * 60_000;
+    this.minTtl = opts.minTtlMs ?? 5 * 60_000;
+    this.maxTtl = opts.maxTtlMs ?? 24 * 60 * 60_000;
+    this.maxPerAgent = opts.maxPerAgent ?? 20;
+    this.limit = opts.limitPerMinute ?? 6;
+    this.priorityLimit = opts.priorityPerAccessoryPerMinute ?? 3;
+    this.suspendAfter = opts.suspendAfter ?? 10;
+    this.setTimer = opts.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
+    this.clearTimer = opts.clearTimer ?? ((t) => clearTimeout(t));
+    this.log = opts.log ?? (() => {});
+  }
+
+  get size(): number {
+    return this.subs.size;
+  }
+
+  async subscribe(agent: Agent, params: SubscribeParams): Promise<Record<string, unknown>> {
+    const delivery = params.delivery ?? {};
+    if (delivery.mode !== undefined && delivery.mode !== 'webhook') {
+      throw new EventsError(ERR.Unsupported, 'events/subscribe is only for webhook delivery.', { feature: 'deliveryMode', value: String(delivery.mode) });
+    }
+    const url = parseCallbackUrl(delivery.url).toString();
+    const key = parseSecret(delivery.secret);
+    const sub = this.hub.subscription(params.name, params.arguments);
+    const id = `sub_${createHash('sha256')
+      .update(canonical([agent.name, url, params.name, params.arguments ?? {}]))
+      .digest('hex')
+      .slice(0, 16)}`;
+
+    const requested = params.ttlMs === undefined || params.ttlMs === null ? this.defaultTtl : params.ttlMs;
+    if (typeof requested !== 'number' || !Number.isFinite(requested) || requested <= 0) {
+      throw new EventsError(ERR.InvalidParams, 'ttlMs must be a positive number of milliseconds, null or omitted.');
+    }
+    // Subscriptions are kept in memory, so a no-expiry request is answered with the longest finite grant.
+    const ttl = Math.min(Math.max(requested, this.minTtl), this.maxTtl);
+    const expiresAt = this.now() + ttl;
+
+    const existing = this.subs.get(id);
+    if (existing) {
+      const status = this.status(existing);
+      existing.key = key;
+      existing.active = true;
+      existing.consecutiveFailures = 0;
+      existing.failedSince = undefined;
+      this.setExpiry(existing, expiresAt);
+      return { resultType: 'complete', id, refreshBefore: new Date(expiresAt).toISOString(), cursor: this.watermark(existing), truncated: false, deliveryStatus: status };
+    }
+
+    if ([...this.subs.values()].filter((s) => s.agent === agent.name).length >= this.maxPerAgent) {
+      throw new EventsError(ERR.ResourceExhausted, `Agent "${agent.name}" already has ${this.maxPerAgent} webhook subscriptions.`, { limit: 'subscriptions', max: this.maxPerAgent });
+    }
+
+    await this.verify(id, url, key);
+
+    const release = sub.name === 'state.held' ? this.hub.held.acquire(sub) : undefined;
+    const entry: WebhookSub = {
+      id,
+      agent: agent.name,
+      url,
+      sub,
+      key,
+      expiresAt,
+      active: true,
+      consecutiveFailures: 0,
+      inflight: new Set(),
+      sent: [],
+      prioritySent: new Map(),
+      dropped: false,
+      stop: () => {},
+    };
+    // Listen before reading the backlog, in the same tick, so nothing falls in between.
+    const off = this.hub.log.onAppend((e) => {
+      if (matches(e, sub)) this.enqueue(entry, e);
+    });
+    entry.stop = () => {
+      off();
+      release?.();
+    };
+    const backlog = this.hub.log.read(params.cursor ?? null, {
+      filter: (e) => matches(e, sub),
+      maxEvents: Number.POSITIVE_INFINITY,
+      ...(params.maxAgeMs === undefined ? {} : { maxAgeMs: params.maxAgeMs }),
+    });
+    this.subs.set(id, entry);
+    this.setExpiry(entry, expiresAt);
+    for (const e of backlog.events) this.enqueue(entry, e);
+    return {
+      resultType: 'complete',
+      id,
+      refreshBefore: new Date(expiresAt).toISOString(),
+      cursor: backlog.events.length ? this.hub.log.cursorFor(backlog.events[0]!.seq - 1) : backlog.cursor,
+      truncated: backlog.truncated,
+    };
+  }
+
+  unsubscribe(agent: Agent, params: { name: string; arguments?: unknown; delivery?: { url?: unknown } }): Record<string, unknown> {
+    const url = parseCallbackUrl(params.delivery?.url).toString();
+    const id = `sub_${createHash('sha256')
+      .update(canonical([agent.name, url, params.name, params.arguments ?? {}]))
+      .digest('hex')
+      .slice(0, 16)}`;
+    if (!this.subs.has(id)) throw new EventsError(ERR.NotFound, 'No such webhook subscription for this agent.', { kind: 'subscription' });
+    this.remove(id);
+    return { resultType: 'complete' };
+  }
+
+  stop(): void {
+    for (const id of [...this.subs.keys()]) this.remove(id);
+  }
+
+  private remove(id: string): void {
+    const s = this.subs.get(id);
+    if (!s) return;
+    s.stop();
+    if (s.expiry) this.clearTimer(s.expiry);
+    this.subs.delete(id);
+  }
+
+  private setExpiry(s: WebhookSub, expiresAt: number): void {
+    s.expiresAt = expiresAt;
+    if (s.expiry) this.clearTimer(s.expiry);
+    s.expiry = this.setTimer(() => this.remove(s.id), Math.max(0, expiresAt - this.now()));
+    s.expiry.unref?.();
+  }
+
+  private status(s: WebhookSub): Record<string, unknown> {
+    return {
+      active: s.active,
+      lastDeliveryAt: s.lastDeliveryAt ? new Date(s.lastDeliveryAt).toISOString() : null,
+      lastError: s.lastError ?? null,
+      ...(s.failedSince ? { failedSince: new Date(s.failedSince).toISOString() } : {}),
+    };
+  }
+
+  /** A position at or before which every event has been acknowledged or given up on. */
+  private watermark(s: WebhookSub, excluding?: number): string {
+    const pending = [...s.inflight].filter((seq) => seq !== excluding);
+    if (pending.length === 0) return excluding !== undefined ? this.hub.log.cursorFor(excluding) : this.hub.log.cursorNow();
+    const oldest = Math.min(...pending);
+    return this.hub.log.cursorFor(excluding !== undefined && excluding < oldest ? excluding : oldest - 1);
+  }
+
+  private headers(s: Pick<WebhookSub, 'id' | 'key'>, messageId: string, body: string): Record<string, string> {
+    const timestamp = Math.floor(this.now() / 1000);
+    return {
+      'content-type': 'application/json',
+      'webhook-id': messageId,
+      'webhook-timestamp': String(timestamp),
+      'webhook-signature': sign(s.key, messageId, timestamp, body),
+      'x-mcp-subscription-id': s.id,
+    };
+  }
+
+  /** Confirms the endpoint wants these deliveries before sending it anything real. */
+  private async verify(id: string, url: string, key: Buffer): Promise<void> {
+    const challenge = randomBytes(24).toString('base64url');
+    const body = JSON.stringify({ type: 'verification', challenge });
+    const fail = (reason: FailureReason) =>
+      new EventsError(CALLBACK_ENDPOINT_ERROR, `The callback endpoint could not be verified (${reason}).`, { reason });
+    let res: PostResult;
+    try {
+      res = await this.post(url, this.headers({ id, key }, `msg_verification_${randomBytes(9).toString('base64url')}`, body), body);
+    } catch (e) {
+      throw fail(e instanceof DeliveryError ? e.reason : 'connection_refused');
+    }
+    if (res.status < 200 || res.status >= 300) throw fail(res.status >= 500 ? 'http_5xx' : 'http_4xx');
+    let echoed: unknown;
+    try {
+      echoed = (JSON.parse(res.body) as { challenge?: unknown }).challenge;
+    } catch {
+      throw fail('challenge_failed');
+    }
+    const a = Buffer.from(typeof echoed === 'string' ? echoed : '');
+    const b = Buffer.from(challenge);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) throw fail('challenge_failed');
+  }
+
+  private slot(times: number[], limit: number): { ok: boolean; times: number[] } {
+    const cutoff = this.now() - WINDOW_MS;
+    const recent = times.filter((t) => t > cutoff);
+    if (recent.length >= limit) return { ok: false, times: recent };
+    recent.push(this.now());
+    return { ok: true, times: recent };
+  }
+
+  private enqueue(s: WebhookSub, e: HomeEvent): void {
+    if (!this.subs.has(s.id) || !s.active) return;
+    let allowed = false;
+    if (isPriority(e)) {
+      const r = this.slot(s.prioritySent.get(e.data.accessoryId) ?? [], this.priorityLimit);
+      s.prioritySent.set(e.data.accessoryId, r.times);
+      allowed = r.ok;
+    }
+    if (!allowed) {
+      const r = this.slot(s.sent, this.limit);
+      s.sent = r.times;
+      allowed = r.ok;
+    }
+    if (!allowed) {
+      // Skipped events are a gap, and the receiver is told so once delivery resumes.
+      s.dropped = true;
+      return;
+    }
+    if (s.dropped) {
+      s.dropped = false;
+      void this.sendControl(s, { type: 'gap', cursor: this.hub.log.cursorFor(e.seq - 1) }, 'gap');
+    }
+    s.inflight.add(e.seq);
+    void this.deliver(s, e, 0);
+  }
+
+  private async sendControl(s: WebhookSub, envelope: Record<string, unknown>, kind: string): Promise<void> {
+    const body = JSON.stringify(envelope);
+    try {
+      await this.post(s.url, this.headers(s, `msg_${kind}_${randomBytes(9).toString('base64url')}`, body), body);
+    } catch {
+      // Control envelopes are best effort.
+    }
+  }
+
+  private async deliver(s: WebhookSub, e: HomeEvent, attempt: number): Promise<void> {
+    if (!this.subs.has(s.id)) return;
+    const body = JSON.stringify({ eventId: e.eventId, name: e.name, timestamp: e.timestamp, data: e.data, cursor: this.watermark(s, e.seq) });
+    let failure: FailureReason | undefined;
+    let giveUp = false;
+    try {
+      // webhook-id equals the eventId: the draft allows a separate message id, but today's receivers expect them to match.
+      const res = await this.post(s.url, this.headers(s, e.eventId, body), body);
+      if (res.status === 410) {
+        this.log(`webhook endpoint for ${s.id} is gone; removing the subscription`);
+        this.remove(s.id);
+        return;
+      }
+      if (res.status === 413) giveUp = true;
+      if (res.status < 200 || res.status >= 300) failure = res.status >= 500 ? 'http_5xx' : 'http_4xx';
+    } catch (err) {
+      failure = err instanceof DeliveryError ? err.reason : 'connection_refused';
+    }
+    if (!failure) {
+      s.inflight.delete(e.seq);
+      s.lastDeliveryAt = this.now();
+      s.lastError = undefined;
+      s.failedSince = undefined;
+      s.consecutiveFailures = 0;
+      return;
+    }
+    s.lastError = failure;
+    s.failedSince ??= this.now();
+    const delay = this.retryDelays[attempt];
+    if (!giveUp && delay !== undefined) {
+      const t = this.setTimer(() => void this.deliver(s, e, attempt + 1), delay);
+      t.unref?.();
+      return;
+    }
+    s.inflight.delete(e.seq);
+    s.consecutiveFailures++;
+    if (s.consecutiveFailures >= this.suspendAfter) {
+      s.active = false;
+      s.inflight.clear();
+      this.log(`webhook deliveries for ${s.id} suspended after repeated failures; a refresh reactivates them`);
+    }
+  }
+}

@@ -10,6 +10,7 @@ import { startHttpServer } from './http.js';
 import { Hub } from './hub.js';
 import { buildServer } from './mcp/server.js';
 import { HomebridgeSource } from './source/homebridge.js';
+import { createSafePost, WebhookManager } from './webhook.js';
 
 const log = (message: string) => process.stderr.write(`[homebridge-events] ${message}\n`);
 
@@ -100,9 +101,16 @@ async function main(): Promise<void> {
   process.on('SIGTERM', shutdown);
 
   if (config.http) {
-    const { host, agents } = config.http;
-    const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log });
+    const { host, agents, publicHosts } = config.http;
+    const webhooks = publicHosts.length ? new WebhookManager(hub, { post: createSafePost(), log }) : undefined;
+    const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log, publicHosts, ...(webhooks ? { webhooks } : {}) });
     log(`serving MCP over HTTP at http://${host}:${port}/mcp to ${agents.size} agent(s): ${[...agents.values()].map((a) => `${a.name} (${a.role})`).join(', ')}`);
+    if (publicHosts.length) {
+      log(`PUBLIC MODE: accepting requests for ${publicHosts.join(', ')}. Webhook delivery and token-in-URL access (/mcp/<token>) are enabled.`);
+      log('Anyone who learns an agent URL can act as that agent. Serve it only through an HTTPS tunnel and treat the URLs as passwords.');
+      const controllers = [...agents.values()].filter((a) => a.cloudControl && a.role !== 'read').map((a) => `${a.name} (${a.role})`);
+      log(controllers.length ? `Agents that may CHANGE things from the internet: ${controllers.join(', ')}.` : 'Agents arriving by URL are read-only.');
+    }
     if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
       log(`WARNING: listening on ${host} over plain HTTP. Tokens travel unencrypted; only do this on a network you trust, or put TLS in front.`);
     }

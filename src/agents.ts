@@ -7,6 +7,11 @@ export type Role = 'read' | 'control' | 'security';
 export interface Agent {
   name: string;
   role: Role;
+  /**
+   * Whether this agent keeps its role when it connects from the internet
+   * through the secret-URL path. Without it, such connections are read-only.
+   */
+  cloudControl?: boolean;
 }
 
 export const ROLES: Role[] = ['read', 'control', 'security'];

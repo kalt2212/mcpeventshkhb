@@ -25,7 +25,7 @@ describe('loadConfig', () => {
   it('refuses HTTP mode without a real token', () => {
     expect(messageOf(() => loadConfig(['--http'], env))).toMatch(/HOMEBRIDGE_EVENTS_TOKEN/);
     expect(messageOf(() => loadConfig(['--http'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'short' }))).toMatch(/at least 16/);
-    expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, agents: new Map([['x'.repeat(24), { name: 'default', role: 'control' }]]) });
+    expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, publicHosts: [], agents: new Map([['x'.repeat(24), { name: 'default', role: 'control' }]]) });
   });
   it('reads flags', () => {
     expect(loadConfig(['--allow-security-control', '--agent', 'salon'], env).agent).toEqual({ name: 'salon', role: 'security' });
@@ -71,6 +71,20 @@ describe('loadConfig', () => {
     expect(bad([{ name: 'x', tokenEnv: 'T_MISSING', role: 'read' }])).toMatch(/T_MISSING must hold a secret/);
     expect(bad([{ name: 'x', tokenEnv: 'literal token value', role: 'read' }])).toMatch(/NAME of an environment variable/);
     expect(messageOf(() => loadConfig(['--config', 'c.json'], { ...env, ...tokens }, file(JSON.stringify({ agents }))))).toMatch(/start it with --http/);
+  });
+  it('opens to the internet only when asked, and keeps cloud agents read-only unless told otherwise', () => {
+    const token = { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(40) };
+    expect(loadConfig(['--http'], token).http!.publicHosts).toEqual([]);
+    const open = loadConfig(['--http', '--public-host', 'Casa.Example.com'], token).http!;
+    expect(open.publicHosts).toEqual(['casa.example.com']);
+    expect([...open.agents.values()][0]).toEqual({ name: 'default', role: 'control' });
+    expect([...loadConfig(['--http', '--public-host', 'casa.example.com', '--allow-cloud-control'], token).http!.agents.values()][0]).toEqual({ name: 'default', role: 'control', cloudControl: true });
+    expect(messageOf(() => loadConfig(['--public-host', 'casa.example.com'], token))).toMatch(/add --http/);
+    expect(messageOf(() => loadConfig(['--http', '--allow-cloud-control'], token))).toMatch(/together with --public-host/);
+    expect(messageOf(() => loadConfig(['--http', '--public-host', 'https://casa.example.com/mcp'], token))).toMatch(/bare hostname/);
+    const agents = [{ name: 'gpt', tokenEnv: 'T_GPT', role: 'control', cloudControl: true }];
+    const c = loadConfig(['--http', '--public-host', 'casa.example.com', '--config', 'c.json'], { ...env, T_GPT: 'g'.repeat(40) }, file(JSON.stringify({ agents })));
+    expect([...c.http!.agents.values()]).toEqual([{ name: 'gpt', role: 'control', cloudControl: true }]);
   });
   it('reads bridge mode, which needs no Homebridge credentials', () => {
     const c = loadConfig(['--connect', 'http://127.0.0.1:8765/mcp', '--agent', 'salon'], { HOMEBRIDGE_EVENTS_TOKEN: 'salon-secret-0123456' });
