@@ -223,9 +223,26 @@ export class HomebridgeSource implements AccessorySource {
       timeout: 10_000,
     });
     this.socket = socket;
+    // After connecting, the UI pushes its whole cached list more than once before it settles, and that
+    // cache can be older than what we just read over REST. Taking it at face value reports changes that
+    // never happened (a door "closing" on start-up). So full lists are not trusted as news: they only
+    // prompt a fresh REST read, which is then compared with what we know. Real changes arrive as short
+    // lists holding just the services that changed.
+    let resync: ReturnType<typeof setTimeout> | undefined;
     socket.on('connect', () => socket.emit('get-accessories'));
     socket.on('accessories-data', (services: unknown) => {
-      if (Array.isArray(services)) this.apply(services as UiService[]);
+      if (!Array.isArray(services)) return;
+      const known = this.snapshot.size;
+      const fullList = known > 1 && services.length >= known;
+      if (!fullList) {
+        this.apply(services as UiService[]);
+        return;
+      }
+      if (resync) clearTimeout(resync);
+      resync = setTimeout(() => {
+        if (this.socket === socket) void this.refresh().catch(() => {});
+      }, 500);
+      resync.unref?.();
     });
     const lost = (why: string) => {
       if (this.socket !== socket) return;

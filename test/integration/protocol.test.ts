@@ -137,12 +137,13 @@ describe('MCP Events over stdio with the SDK client', () => {
       const list = (await client.request({ method: 'events/list' }, Any)) as any;
       expect(list.events).toHaveLength(5);
 
-      const start = (await client.request({ method: 'events/poll', params: { name: 'sensor.cleared', cursor: null } }, Any)) as any;
+      const filter = { accessory: 'Hall Motion' };
+      const start = (await client.request({ method: 'events/poll', params: { name: 'sensor.cleared', arguments: filter, cursor: null } }, Any)) as any;
       await hb.control('Hall Motion', false);
       let polled: any;
       await until(
         async () => {
-          polled = await client.request({ method: 'events/poll', params: { name: 'sensor.cleared', cursor: start.cursor } }, Any);
+          polled = await client.request({ method: 'events/poll', params: { name: 'sensor.cleared', arguments: filter, cursor: start.cursor } }, Any);
           return polled.events.length > 0;
         },
         5000,
