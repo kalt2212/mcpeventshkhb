@@ -30,9 +30,10 @@ Versión 0.1, experimental. Se apoya en dos piezas que todavía pueden cambiar:
 - **Channels de Claude Code**: en *research preview*.
 
 Está probado de extremo a extremo contra un Homebridge 2.5 real con accesorios
-simulados, incluido el caso de tres agentes con roles distintos y el reinicio de
-Homebridge. **No** está probado todavía en una sesión interactiva real de Claude
-Code ni contra una instalación doméstica real; ver [Límites](#límites-conocidos).
+simulados, incluido el caso de tres agentes con roles distintos, el reinicio de
+Homebridge y una sesión interactiva real de Claude Code que se despierta sola.
+**No** está probado contra una instalación doméstica real ni contra ChatGPT y
+Grok; ver [Límites](#límites-conocidos).
 
 ## Tres formas de que el agente se entere
 
@@ -105,8 +106,15 @@ propio se carga así:
 claude --dangerously-load-development-channels server:homebridge-events
 ```
 
-Si el canal no está cargado, Claude Code descarta los eventos en silencio; las
-herramientas (incluida `wait_for_event`) siguen funcionando.
+Al arrancar, Claude Code pide confirmar que cargas un canal de desarrollo. Si el
+canal no está cargado, descarta los eventos en silencio; las herramientas
+(incluida `wait_for_event`) siguen funcionando. En modo sin pantalla (`claude -p`)
+esa confirmación no se puede dar, así que ahí no hay canal.
+
+Detalle técnico que conviene conocer: Claude Code solo entrega mensajes de canal
+en conexiones abiertas con la revisión de protocolo de 2025. Por eso la conexión
+stdio con canal habla solo esa revisión; con `--no-channel` y en modo HTTP se
+ofrece también la de 2026-07-28.
 
 Luego basta con decirle al agente algo como: *"vigila la puerta de entrada y
 avísame si se abre después de las 23:00"*. Él crea la vigilancia.
@@ -117,7 +125,7 @@ Tres familias, con una diferencia que importa: **dónde corre el agente**.
 
 | Agente | Dónde corre | Cómo conecta | Estado |
 |---|---|---|---|
-| Claude Code | Tu máquina | stdio o puente, con canal | Protocolo probado; sesión real sin probar |
+| **Claude Code** | Tu máquina | stdio o puente, con canal | **Probado** en sesión real (Claude Code 2.1.332), directo y por puente: se abre la puerta y Claude despierta solo, reclama el evento y actúa |
 | **opencode** | Tu máquina | stdio o HTTP con cabecera | **Probado**: opencode 1.19.6 conecta por ambos |
 | **OpenClaw** | Tu máquina | stdio o HTTP con cabecera; despertar por su gateway | **Probado** con OpenClaw 2026.9.2: conexión y despertar |
 | **Hermes Agent** | Tu máquina | stdio o HTTP con cabecera; despertar por su webhook | **Probado** con Hermes 0.19.0 y con el código actual (2026.9.24): conexión y despertar |
@@ -135,10 +143,11 @@ Los agentes que corren en tu máquina usan las herramientas, incluida
 vías, según el agente: el canal (Claude Code), su propia entrada para
 despertarlo (OpenClaw y Hermes) y el webhook de MCP Events (ChatGPT).
 
-"Probado" significa lo que se pudo comprobar sin una clave de modelo: que el
-agente conecta y lista las herramientas, y que su gateway recibe el aviso y
-arranca una ejecución del agente. Lo que el modelo hace después con el evento
-no está probado.
+Para OpenClaw, Hermes y OpenManus, "probado" significa lo que se pudo comprobar
+sin una clave de modelo: que el agente conecta y lista las herramientas, y (en
+OpenClaw y Hermes) que su gateway recibe el aviso y arranca una ejecución del
+agente. Lo que su modelo hace después con el evento no está probado. En Claude
+Code sí se probó el ciclo entero.
 
 ### opencode
 
@@ -581,11 +590,9 @@ puede accionar antes de dejarlo sin supervisión.
 ## Límites conocidos
 
 - Depende de una especificación en beta y de una función en preview.
-- Lo que hace el modelo tras despertar no está verificado en ningún agente: en
-  el entorno de pruebas no hay claves de modelo.
-- No verificado en una sesión interactiva real de Claude Code: la entrega por
-  canal se prueba a nivel de protocolo (el servidor emite
-  `notifications/claude/channel` correctamente), no viendo a Claude reaccionar.
+- Lo que hace el modelo tras despertar solo está verificado en Claude Code; para
+  OpenClaw, Hermes y OpenManus no había claves de modelo en el entorno de
+  pruebas.
 - No verificado contra una instalación doméstica real, solo contra un
   Homebridge real con accesorios simulados.
 - Los eventos viven en memoria: la última hora o los últimos 1000. Se pierden al

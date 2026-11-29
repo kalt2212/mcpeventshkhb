@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import type { McpServer, Server } from '@modelcontextprotocol/server';
-import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { buildBridgeServer, redact, RemoteHome } from './bridge.js';
 import { ChannelBridge, hubSubscribe, type Subscribe, type WatchInput } from './channel.js';
 import { ConfigError, loadConfig, USAGE, type Config } from './config.js';
@@ -35,6 +35,22 @@ function channelSender(servers: Set<McpServer | Server>) {
       low.notification({ method: 'notifications/claude/channel', params: { content, meta } }).catch(() => {});
     }
   };
+}
+
+/**
+ * Serves one stdio connection that can carry Claude Code channel messages.
+ *
+ * Claude Code only delivers channel messages on a connection opened the
+ * 2025 way (`initialize`); on the 2026-07-28 revision it reports "this
+ * connection's protocol version has no channel delivery path" and drops them.
+ * `serveStdio` would accept the newer opening, so a channel connection is wired
+ * by hand instead, which only speaks the 2025 era. The `events/*` methods are
+ * plain request handlers and keep working on it.
+ */
+async function serveChannelStdio(server: McpServer | Server, onClose: () => void): Promise<void> {
+  const transport = new StdioServerTransport();
+  transport.onclose = onClose;
+  await server.connect(transport);
 }
 
 /** Adds the watches from the config file, retrying the ones that cannot be validated yet. */
@@ -139,14 +155,13 @@ async function main(): Promise<void> {
   const servers = new Set<McpServer | Server>();
   const channel = config.channel ? new ChannelBridge({ subscribe: hubSubscribe(hub), send: channelSender(servers) }) : undefined;
   if (channel) configWatches(channel, config.watches, (retry) => source.on('status', (s) => s.connected && retry()));
-  serveStdio(
-    () => {
-      const mcp = buildServer(hub, { version: version(), agent: config.agent, ...(channel ? { channel } : {}) });
-      servers.add(mcp);
-      return mcp;
-    },
-    { onerror: (e) => log(e.message) },
-  );
+  if (channel) {
+    const mcp = buildServer(hub, { version: version(), agent: config.agent, channel });
+    servers.add(mcp);
+    await serveChannelStdio(mcp, shutdown);
+  } else {
+    serveStdio(() => buildServer(hub, { version: version(), agent: config.agent }), { onerror: (e) => log(e.message) });
+  }
   process.stdin.on('close', shutdown);
   log(`serving MCP over stdio as agent "${config.agent.name}" (${config.agent.role})`);
 }
@@ -178,14 +193,9 @@ async function runBridge(config: Config): Promise<void> {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  serveStdio(
-    () => {
-      const server = buildBridgeServer(remote, channel, version());
-      servers.add(server);
-      return server;
-    },
-    { onerror: (e) => log(e.message) },
-  );
+  const server = buildBridgeServer(remote, channel, version());
+  servers.add(server);
+  await serveChannelStdio(server, shutdown);
   process.stdin.on('close', shutdown);
   log(`bridging stdio to the shared server at ${redact(url)}`);
 }

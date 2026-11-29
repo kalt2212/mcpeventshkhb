@@ -81,6 +81,53 @@ describe('as a Claude Code channel (2025-era stdio)', () => {
   });
 });
 
+describe('protocol era on stdio', () => {
+  // Claude Code only delivers channel messages on a connection opened the 2025 way. A real session
+  // showed "this connection's protocol version has no channel delivery path" when the server also
+  // accepted the 2026-07-28 opening, so a channel connection must not offer it.
+  const negotiated = async (args: string[]) => {
+    const client = new Client({ name: 'era-probe', version: '0' });
+    await client.connect(new StdioClientTransport({ command: 'node', args: [cli, ...args], env: env(), stderr: 'ignore' }));
+    try {
+      return { version: client.getNegotiatedProtocolVersion() ?? '', channel: 'claude/channel' in (client.getServerCapabilities()?.experimental ?? {}) };
+    } finally {
+      await client.close();
+    }
+  };
+
+  it('a channel connection speaks only the 2025 era, where Claude Code delivers channel messages', async () => {
+    const r = await negotiated([]);
+    expect(r.channel).toBe(true);
+    expect(r.version).toMatch(/^2025-/);
+  });
+
+  const discover = async (args: string[]) => {
+    const session = new RawStdio(cli, args, env());
+    try {
+      return await session.request('server/discover', {
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientInfo': { name: 'probe', version: '0' },
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+      });
+    } finally {
+      await session.close().catch(() => {});
+    }
+  };
+
+  it('a channel connection refuses the 2026 opening, so the client falls back to the era that has channels', async () => {
+    const reply = await discover([]);
+    expect(reply.error).toMatchObject({ code: -32601 });
+  });
+
+  it('without the channel, the 2026 revision is served', async () => {
+    const reply = await discover(['--no-channel']);
+    expect(reply.result.supportedVersions).toContain('2026-07-28');
+    expect(reply.result.capabilities.extensions).toHaveProperty('io.modelcontextprotocol/events');
+  });
+});
+
 describe('MCP Events over stdio with the SDK client', () => {
   it('polls and streams real changes', async () => {
     const client = new Client({ name: 'events-client', version: '0' });

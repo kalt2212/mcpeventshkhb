@@ -315,3 +315,18 @@ interruptor normal, y por el tipo de servicio no se distinguen.
   Ambos van aislados en su módulo para que un cambio toque un solo sitio.
 - Si la interfaz de Homebridge no notifica cambios por socket de forma fiable
   en alguna instalación, `HomebridgeSource` cae a consulta periódica (cada 5 s).
+
+## Corrección tras probar con Claude Code real (2026-11-29)
+
+Una sesión interactiva real de Claude Code 2.1.332 mostró que los mensajes de
+canal no se entregaban: "this connection's protocol version has no channel
+delivery path". Claude Code negociaba la revisión 2026-07-28, que el servidor
+ofrecía por stdio, y los canales solo existen en conexiones abiertas con la
+revisión de 2025. Las pruebas de protocolo no lo detectaban porque hablaban la
+revisión de 2025 directamente.
+
+Decisión: la conexión stdio con canal (directa y por puente) se sirve solo en la
+era 2025. Con `--no-channel` y por HTTP se sirven ambas. Hay una prueba de
+integración que lo fija. Verificado después en sesión real, directa y por
+puente: la puerta se abre, Claude despierta sin que nadie escriba, reclama el
+evento y responde.
