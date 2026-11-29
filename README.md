@@ -224,10 +224,12 @@ npm run typecheck
 
 Releases: run the `Release` workflow from the Actions tab, or push a tag
 `vX.Y.Z` matching `version` in `package.json`. It publishes a GitHub release
-with the tarball, and the package on npm if the repository has an `NPM_TOKEN`
-secret. A version is released once: running the workflow again on the same
-commit (or on its tag) only does what is missing, for example the npm
-publication after adding the secret.
+with the tarball, and that same tarball on npm. npm accepts the workflow through
+trusted publishing (set up once in the package's settings on npmjs.com for this
+repository and `release.yml`, with nothing stored in GitHub) or through an
+`NPM_TOKEN` secret. A version is released once: running the workflow again on
+the same commit (or on its tag) only does what is missing, for example the npm
+publication.
 
 ## License
 

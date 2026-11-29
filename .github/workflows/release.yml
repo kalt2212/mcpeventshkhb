@@ -2,8 +2,14 @@ name: Release
 
 # Publishes the version in package.json:
 #   - a GitHub release vX.Y.Z with the packed tarball (homebridge-events-mcp-X.Y.Z.tgz);
-#   - the package on npm, if the repository has an NPM_TOKEN secret. Without it, that same tarball
-#     can be published by hand: npm publish homebridge-events-mcp-X.Y.Z.tgz --access public
+#   - that same tarball on npm. npm lets this workflow publish in one of two ways:
+#       1. trusted publishing: npm trusts this repository's release.yml itself, and nothing is stored
+#          here. It is set up once in the package's settings on npmjs.com (Trusted Publisher, GitHub
+#          Actions, this repository, release.yml, allowed to run npm publish);
+#       2. an NPM_TOKEN secret in this repository.
+#     With neither, the run fails at that step after the GitHub release is made; the tarball can then
+#     be published by hand (npm publish homebridge-events-mcp-X.Y.Z.tgz --access public) or the run
+#     repeated on the tag once one of the two is in place.
 # Run it by hand from the Actions tab (on main), or by pushing a tag vX.Y.Z that matches the version.
 # A version is released once, from one commit. Running it again on that commit (or on its tag) only does
 # what is still missing, such as the npm publication; it never replaces a tarball that is already out.
@@ -69,23 +75,27 @@ jobs:
           fi
       - name: Publish to npm
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
           PRIVATE_REPO: ${{ github.event.repository.private }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "No NPM_TOKEN secret: skipping the npm publication. The tarball is attached to the GitHub release."
-            exit 0
-          fi
           name="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
-          if [ "$(npm view "$name@$version" version 2>/dev/null)" = "$version" ]; then
+          tarball="$(ls homebridge-events-mcp-*.tgz)"
+          if [ "$(npm view "$name@$version" version --userconfig /dev/null 2>/dev/null)" = "$version" ]; then
             echo "$name@$version is already on npm."
             exit 0
           fi
+          # npm tries trusted publishing first and a token second. Without the secret, the placeholder
+          # that setup-node leaves in NODE_AUTH_TOKEN stays as it is, which is what npm documents.
+          if [ -n "$NPM_TOKEN_SECRET" ]; then export NODE_AUTH_TOKEN="$NPM_TOKEN_SECRET"; fi
+          # Trusted publishing needs a newer npm than the one that ships with Node 22.
+          npm install -g 'npm@^11.5.1' >/dev/null
           # npm attests where a package was built only when the repository is public, and refuses to
           # publish with that attestation from a private one.
-          if [ "$PRIVATE_REPO" = "false" ]; then
-            npm publish --provenance --access public
-          else
-            npm publish --access public
+          provenance=""
+          if [ "$PRIVATE_REPO" = "false" ]; then provenance="--provenance"; fi
+          # The file that is published is the one attached to the GitHub release.
+          if ! npm publish "$tarball" --access public $provenance; then
+            echo "::error::$name@$version did not reach npm. Set up trusted publishing for this repository and release.yml in the package's settings on npmjs.com (allowing npm publish), or add an NPM_TOKEN secret, then run this workflow again on the tag v$version. The tarball attached to the GitHub release can also be published by hand."
+            exit 1
           fi
