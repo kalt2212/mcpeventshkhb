@@ -33,6 +33,9 @@ const CONTROL_SAFE_TYPES = new Set([
 
 const SCALAR_FORMATS = ['bool', 'float', 'int', 'uint8', 'uint16', 'uint32', 'uint64', 'string'];
 
+/** HomeKit's limit for a string characteristic such as ConfiguredName. */
+const MAX_STRING_LENGTH = 64;
+
 export interface HubOptions {
   source: AccessorySource;
   engine?: EventEngine;
@@ -218,6 +221,10 @@ export class Hub {
       const { minValue: min, maxValue: max } = target;
       if ((min !== undefined && value < min) || (max !== undefined && value > max)) {
         throw new EventsError(ERR.InvalidParams, `${target.type} must be between ${min ?? '-∞'} and ${max ?? '∞'}.`);
+      }
+    } else if (target.format === 'string') {
+      if (typeof value === 'string' && value.length > MAX_STRING_LENGTH) {
+        throw new EventsError(ERR.InvalidParams, `${target.type} must be at most ${MAX_STRING_LENGTH} characters.`);
       }
     } else if (!SCALAR_FORMATS.includes(target.format)) {
       throw new EventsError(ERR.InvalidParams, `${target.type} has an unsupported format and cannot be set through this tool.`);
