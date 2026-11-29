@@ -105,6 +105,15 @@ export function plainHttpTo(url: string): string | undefined {
   }
 }
 
+/**
+ * Whether a bind address only accepts connections from this machine. Accepts the bare IPv6 form
+ * (`::1`) and the bracketed one (`[::1]`) that a URL uses.
+ */
+export function isLoopbackBind(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
 /** A credential that would cross the network unencrypted, and where to. */
 export interface Exposure {
   what: string;
@@ -208,6 +217,15 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
       if (!/^https?:\/\//.test(connect)) fail('--connect must be an http:// or https:// URL, e.g. http://127.0.0.1:8765/mcp.');
     }
     else fail(`Unknown option ${flag}.\n\n${USAGE}`);
+  }
+
+  // The shared server speaks plain HTTP. Bound to anything but this machine, every token that reaches it crosses the
+  // network unencrypted, so that needs the same explicit permission as sending one out.
+  if (http && !isLoopbackBind(host) && !allowPlainHttp) {
+    fail(
+      `Refusing to start: --host ${host} would serve plain HTTP to other machines, so the tokens sent to it would travel unencrypted.\n\n` +
+        'Keep the default (--host 127.0.0.1) and reach the server through a local TLS tunnel or reverse proxy. If the network is your own and you accept that, allow it explicitly: add --allow-plain-http, or HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1 to the environment or the env file.',
+    );
   }
 
   const role: Role = allowSecurityControl ? 'security' : 'control';
