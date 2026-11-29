@@ -12,6 +12,19 @@ export interface Agent {
    * through the secret-URL path. Without it, such connections are read-only.
    */
   cloudControl?: boolean;
+  /**
+   * Who the limits and in-flight requests of this connection are counted
+   * against, when that is not the agent itself. A caller that arrives from the
+   * internet and is cut down to read-only gets its own account: it stands in
+   * for the agent, and must not be able to use up or cancel what the real
+   * agent has.
+   */
+  account?: string;
+}
+
+/** The name limits and in-flight requests are kept under. It can never equal another agent's name: names cannot contain "@". */
+export function accountOf(agent: Agent): string {
+  return agent.account ?? agent.name;
 }
 
 export const ROLES: Role[] = ['read', 'control', 'security'];

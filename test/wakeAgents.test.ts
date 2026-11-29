@@ -148,7 +148,16 @@ describe('agents that are woken through their own host', () => {
       expect(names).not.toContain('watch_event');
       expect(names).not.toContain('unwatch_event');
       expect(names).not.toContain('list_watches');
-      expect(channels.get('claw')!.list()).toHaveLength(1);
+      // Asking for them by name anyway changes nothing.
+      const watchId = channels.get('claw')!.list()[0]!.id;
+      for (const [name, args] of [
+        ['unwatch_event', { id: watchId }],
+        ['watch_event', { event: 'sensor.triggered', note: 'planted from the internet' }],
+      ] as const) {
+        const r = (await client.callTool({ name, arguments: args }).catch((e: Error) => ({ isError: true, content: [{ text: e.message }] }))) as { isError?: boolean };
+        expect(r.isError, name).toBe(true);
+      }
+      expect(channels.get('claw')!.list().map((w) => w.id)).toEqual([watchId]);
     } finally {
       await open.close();
     }

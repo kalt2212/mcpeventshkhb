@@ -7,10 +7,10 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { Agent } from '../src/agents.js';
-import { startHttpServer } from '../src/http.js';
+import { plainHost, PROXY_HEADERS, startHttpServer } from '../src/http.js';
 import { Hub } from '../src/hub.js';
 import type { Accessory } from '../src/types.js';
-import { createSafePost, DeliveryError, sign, WebhookManager } from '../src/webhook.js';
+import { addressesToTry, createSafePost, DeliveryError, sign, WebhookManager } from '../src/webhook.js';
 import { fakeAccessory, FakeSource } from './helpers/fakeSource.js';
 import { rawPost } from './helpers/rawHttp.js';
 
@@ -122,6 +122,8 @@ describe('public mode: reachable by cloud-hosted agents', () => {
     expect(gpt.getInstructions()).toMatch(/agent "gpt" with role "read"/);
     const refused = await tool(gpt, 'set_accessory', { accessory: 'Desk Lamp', characteristic: 'On', value: true });
     expect(refused.isError).toBe(true);
+    // The refusal says why, so that the owner of a proxied LAN set-up is not left guessing.
+    expect(refused.text).toMatch(/read-only on connections that come from the internet or through a proxy.*"cloudControl"/);
     expect(lamp.values.On).toBe(0);
 
     const grok = await connect(`${base}/mcp/${URLS.grok}`);
@@ -164,15 +166,38 @@ describe('public mode: reachable by cloud-hosted agents', () => {
         { accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', authorization: `Bearer ${TOKENS.gpt}`, host },
         JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_accessory', arguments: { accessory: 'Desk Lamp', characteristic: 'On', value: true } } }),
       );
-    for (const host of ['casa.example.com:', 'c%61sa.example.com', 'casa.example.com/x', 'casa.example.com?x', 'casa.example.com#x', 'casa.example.com\\x', 'casa.example.com.', 'x@casa.example.com']) {
+    // Anything that is not a plain host and port is refused outright...
+    for (const host of ['c%61sa.example.com', 'casa.example.com/x', 'casa.example.com?x', 'casa.example.com#x', 'casa.example.com\\x', 'x@casa.example.com', 'casa.example.com:x', 'casa.example.com:123456']) {
       const res = await call(host);
-      expect(res.body, host).not.toMatch(/Done\./);
+      expect(res.status, host).toBe(400);
+      expect(res.body, host).toMatch(/Malformed Host header/);
+      expect(lamp.values.On, host).toBe(0);
+    }
+    // ...and the spellings that do name the public host are capped like it.
+    for (const host of ['casa.example.com:', 'CASA.EXAMPLE.COM']) {
+      const res = await call(host);
+      expect(res.body, host).toMatch(/read-only/);
+      expect(lamp.values.On, host).toBe(0);
+    }
+    // A trailing dot names the same host: it is capped too, and then not served at all under that spelling.
+    for (const host of ['casa.example.com.', 'casa.example.com.:443']) {
+      const res = await call(host);
+      expect(res.status, host).toBe(403);
       expect(lamp.values.On, host).toBe(0);
     }
   });
 
+  it('reads plain hosts, including names with an underscore as container networks give them', () => {
+    expect(plainHost('hb_events:8765')).toBe('hb_events');
+    expect(plainHost('Casa.Example.com.:443')).toBe('casa.example.com');
+    expect(plainHost('[::1]:8765')).toBe('[::1]');
+    expect(plainHost('127.0.0.1')).toBe('127.0.0.1');
+    for (const bad of [undefined, '', 'a b', 'a/b', 'a?b', 'a@b', 'a:b', 'a:99999999', '%61']) expect(plainHost(bad), String(bad)).toBeUndefined();
+  });
+
   it('treats a request that came through a proxy as coming from the internet, whatever Host it carries', async () => {
-    for (const header of ['x-forwarded-for', 'forwarded', 'cf-connecting-ip', 'x-real-ip', 'x-forwarded-host']) {
+    expect(PROXY_HEADERS).toHaveLength(9);
+    for (const header of PROXY_HEADERS) {
       const res = await rawPost(
         `${base}/mcp`,
         { accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18', authorization: `Bearer ${TOKENS.gpt}`, host: 'localhost', [header]: '203.0.113.9' },
@@ -285,6 +310,45 @@ describe('the real callback sender', () => {
     expect(received.length).toBe(before + 1);
     const untrusted = createSafePost({ unsafeForTests: { allowPrivateAddresses: true, lookup } });
     await expect(untrusted(receiverUrl, { 'webhook-id': 'x', 'webhook-timestamp': '0' }, '{"probe":true}')).rejects.toMatchObject({ reason: 'tls_error' });
+  });
+
+  it('never sends a request again elsewhere once the receiver has it, also on a connection that was reused', async () => {
+    // A receiver that answers the first request and, having read the second one whole, drops the connection.
+    let seen = 0;
+    const { createServer } = await import('node:https');
+    const flaky = createServer({ key: readFileSync(path.join(certDir, 'key.pem')), cert }, (req, res) => {
+      req.resume();
+      req.on('end', () => {
+        seen++;
+        if (seen === 1) res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+        else req.socket.destroy();
+      });
+    });
+    await new Promise<void>((r) => flaky.listen(0, '127.0.0.1', () => r()));
+    try {
+      const lookup = async () => [
+        { address: '127.0.0.1', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ];
+      const send = createSafePost({ unsafeForTests: { allowPrivateAddresses: true, ca: cert, lookup } });
+      const url = `https://localhost:${(flaky.address() as { port: number }).port}/hook`;
+      expect((await send(url, {}, '{"n":1}')).status).toBe(200);
+      await expect(send(url, {}, '{"n":2}')).rejects.toMatchObject({ reason: 'connection_refused', afterConnect: true });
+      // Once for each request: the second was not offered to the "next address".
+      expect(seen).toBe(2);
+    } finally {
+      flaky.closeAllConnections();
+      await new Promise((r) => flaky.close(r));
+    }
+  });
+
+  it('gives each address family a turn, so a name with many IPv6 addresses is still reachable over IPv4', () => {
+    const v6 = (n: number) => ({ address: `2001:db8::${n}`, family: 6 });
+    const v4 = (n: number) => ({ address: `203.0.113.${n}`, family: 4 });
+    expect(addressesToTry([v6(1), v6(2), v6(3), v4(1)]).map((a) => a.address)).toEqual(['2001:db8::1', '203.0.113.1', '2001:db8::2']);
+    expect(addressesToTry([v4(1), v4(2), v4(3), v4(4)]).map((a) => a.address)).toEqual(['203.0.113.1', '203.0.113.2', '203.0.113.3']);
+    expect(addressesToTry([v4(1), v6(1)]).map((a) => a.address)).toEqual(['203.0.113.1', '2001:db8::1']);
+    expect(addressesToTry([])).toEqual([]);
   });
 
   it('does not trust an unknown certificate', async () => {

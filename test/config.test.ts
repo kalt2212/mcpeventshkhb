@@ -27,6 +27,15 @@ describe('loadConfig', () => {
     expect(messageOf(() => loadConfig(['--http'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'short' }))).toMatch(/at least 16/);
     expect(loadConfig(['--http', '--port', '9000'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) }).http).toEqual({ host: '127.0.0.1', port: 9000, publicHosts: [], urlTokens: new Map(), wake: new Map(), agents: new Map([['x'.repeat(24), { name: 'default', role: 'control' }]]) });
   });
+  it('reads comments and quotes in an env file the way people write them', () => {
+    const text = ['HOMEBRIDGE_URL=http://hb:8581 # the UI', 'HOMEBRIDGE_USERNAME= # filled in below', 'HOMEBRIDGE_USERNAME=admin', 'HOMEBRIDGE_PASSWORD="my pass #1" # quoted, so kept whole', 'EMPTY=# nothing', "SINGLE='a # b'"].join('\n');
+    const c = loadConfig(['--env-file', 'x.env'], {}, () => text);
+    expect(c.url).toBe('http://hb:8581');
+    expect(c.username).toBe('admin');
+    expect(c.password).toBe('my pass #1');
+    // A value that is only a comment is empty, not the comment.
+    expect(messageOf(() => loadConfig(['--env-file', 'x.env'], {}, () => 'HOMEBRIDGE_URL= # todo\nHOMEBRIDGE_USERNAME=a\nHOMEBRIDGE_PASSWORD=b'))).toMatch(/HOMEBRIDGE_URL is not set/);
+  });
   it('keeps watches in a state file only when asked', () => {
     expect(loadConfig(['--state', '/var/lib/hbe/state.json'], env).statePath).toBe('/var/lib/hbe/state.json');
     expect(loadConfig([], env)).not.toHaveProperty('statePath');

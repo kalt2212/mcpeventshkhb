@@ -35,6 +35,8 @@ const AUTH_RETRY_MS = 5 * 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** How long an accessory may be absent from Homebridge before it is forgotten. */
 const FORGET_AFTER_MS = 10 * 60_000;
+/** A full list may have been read just before a change that was reported first; for this long the change wins. */
+const CHANGE_WINS_MS = 2000;
 
 export interface HomebridgeSourceOptions {
   url: string;
@@ -42,6 +44,8 @@ export interface HomebridgeSourceOptions {
   password: string;
   /** How often to re-read over REST while the live socket is unavailable. */
   pollFallbackMs?: number;
+  /** How long to wait for the UI to announce a freshly read list before trusting what it sends anyway. */
+  trustAfterMs?: number;
   log?: (message: string) => void;
 }
 
@@ -59,6 +63,8 @@ export class HomebridgeSource implements AccessorySource {
   private snapshot = new Map<string, Accessory>();
   private rooms = new Map<string, string>();
   private missingSince = new Map<string, number>();
+  /** When each characteristic was last changed by a short list, by accessory id and characteristic. */
+  private changedAt = new Map<string, number>();
   private socket?: Socket;
   private retry?: ReturnType<typeof setTimeout>;
   private backoff = 1000;
@@ -156,7 +162,7 @@ export class HomebridgeSource implements AccessorySource {
         this.missingSince.delete(id);
       }
     }
-    this.apply(services);
+    this.apply(services, true);
     this.loaded = true;
   }
 
@@ -225,26 +231,37 @@ export class HomebridgeSource implements AccessorySource {
       timeout: 10_000,
     });
     this.socket = socket;
-    // After connecting, the UI pushes its whole cached list more than once before it settles, and that
-    // cache can be older than what we just read over REST. Taking it at face value reports changes that
-    // never happened (a door "closing" on start-up). So full lists are not trusted as news: they only
-    // prompt a fresh REST read, which is then compared with what we know. Real changes arrive as short
-    // lists holding just the services that changed.
-    let resync: ReturnType<typeof setTimeout> | undefined;
+    // What the UI sends on this connection, as homebridge-config-ui-x does it:
+    //  1. the list it had cached, which can be much older than what we just read over REST;
+    //  2. an announcement, then a list read from the accessories at that moment;
+    //  3. from then on, short lists with only the services that changed;
+    //  4. a few seconds later, and whenever asked to refresh, another announced full list.
+    // So nothing is believed until the first announcement (that is the cache), and after it
+    // everything is: changes are applied as they come, with no second look that could be late,
+    // fail, or come back older than a change already reported.
+    let fresh = false;
+    let fullNext = false;
+    const announced = () => {
+      fresh = true;
+      fullNext = true;
+    };
+    socket.on('hap-accessories-ready-for-control', announced);
+    socket.on('accessories-ready-for-control', announced); // UI 4.x
+    // Announced too, but with no list after it when the home has no Matter accessories.
+    socket.on('matter-accessories-ready-for-control', () => {
+      fresh = true;
+    });
+    // A UI that announces nothing must not leave us deaf: after a while, what arrives is taken as it is.
+    const trust = setTimeout(() => {
+      fresh = true;
+    }, this.opts.trustAfterMs ?? 10_000);
+    trust.unref?.();
     socket.on('connect', () => socket.emit('get-accessories'));
     socket.on('accessories-data', (services: unknown) => {
-      if (!Array.isArray(services)) return;
-      const known = this.snapshot.size;
-      const fullList = known > 1 && services.length >= known;
-      if (!fullList) {
-        this.apply(services as UiService[]);
-        return;
-      }
-      if (resync) clearTimeout(resync);
-      resync = setTimeout(() => {
-        if (this.socket === socket) void this.refresh().catch(() => {});
-      }, 500);
-      resync.unref?.();
+      if (!Array.isArray(services) || !fresh) return;
+      const full = fullNext;
+      fullNext = false;
+      this.apply(services as UiService[], full);
     });
     const lost = (why: string) => {
       if (this.socket !== socket) return;
@@ -289,20 +306,39 @@ export class HomebridgeSource implements AccessorySource {
     }
   }
 
-  /** Merges services into the snapshot and emits a change for every value that differs. */
-  private apply(services: UiService[]): void {
+  /**
+   * Merges services into the snapshot and emits a change for every value that
+   * differs. `full` marks a list of everything: reading it takes the UI a
+   * moment, so a change that happened meanwhile, and was already reported on
+   * its own, is newer than what the list says and is kept.
+   */
+  private apply(services: UiService[], full = false): void {
     const at = Date.now();
+    if (this.changedAt.size > 500) {
+      for (const [key, when] of this.changedAt) if (at - when > CHANGE_WINS_MS) this.changedAt.delete(key);
+    }
     for (const service of services) {
       // Ids are echoed to agents as they are, so anything that is not a plain identifier is left out.
       if (!service || typeof service.uniqueId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(service.uniqueId) || HOUSEKEEPING.has(service.type)) continue;
       const next = this.toAccessory(service);
       const previous = this.snapshot.get(next.id);
+      if (full && previous) {
+        for (const characteristic of Object.keys(next.values)) {
+          const before = previous.values[characteristic];
+          const changed = this.changedAt.get(`${next.id}\u0000${characteristic}`);
+          if (before === undefined || before === next.values[characteristic] || changed === undefined || at - changed > CHANGE_WINS_MS) continue;
+          next.values[characteristic] = before;
+          const detail = next.characteristics.find((c) => c.type === characteristic);
+          if (detail) detail.value = before;
+        }
+      }
       this.snapshot.set(next.id, next);
       // The first time we see an accessory is a snapshot, not news.
       if (!previous || !this.loaded) continue;
       for (const [characteristic, value] of Object.entries(next.values)) {
         const before = previous.values[characteristic];
         if (before === undefined || before === value) continue;
+        if (!full) this.changedAt.set(`${next.id}\u0000${characteristic}`, at);
         this.emitter.emit('change', { accessory: next, characteristic, previous: before, value, at } satisfies RawChange);
       }
     }

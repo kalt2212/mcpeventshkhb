@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
-import type { Agent } from './agents.js';
+import { accountOf, type Agent } from './agents.js';
 import { ERR, EventsError, type Subscription } from './catalog.js';
 import { isPriority } from './engine.js';
 import type { Hub } from './hub.js';
@@ -137,6 +137,23 @@ export interface SafePostOptions {
  * connects to exactly the address that was checked, and redirects are never
  * followed.
  */
+/**
+ * The few addresses of a host worth trying, in the resolver's order but with
+ * the two families taking turns: a name with several IPv6 addresses ahead of
+ * its IPv4 one must still be reachable from a home without IPv6.
+ */
+export function addressesToTry<T extends { family: number }>(addresses: T[]): T[] {
+  const first = addresses[0]?.family;
+  const same = addresses.filter((a) => a.family === first);
+  const other = addresses.filter((a) => a.family !== first);
+  const order: T[] = [];
+  while (order.length < MAX_ADDRESSES_TRIED && (same.length || other.length)) {
+    const next = order.length % 2 === 0 ? (same.shift() ?? other.shift()) : (other.shift() ?? same.shift());
+    if (next) order.push(next);
+  }
+  return order;
+}
+
 export function createSafePost(opts: SafePostOptions = {}): Post {
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const allowPrivate = opts.unsafeForTests?.allowPrivateAddresses === true;
@@ -156,7 +173,7 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
     // A host can have several addresses (IPv4 and IPv6). All were checked above; try them in order,
     // and move to the next only when nothing answered, so a response is never requested twice.
     let unreachable: DeliveryError | undefined;
-    for (const target of addresses.slice(0, MAX_ADDRESSES_TRIED)) {
+    for (const target of addressesToTry(addresses)) {
       try {
         return await connect(target);
       } catch (e) {
@@ -186,6 +203,9 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
           method: 'POST',
           headers: { ...headers, host: url.host, 'content-length': Buffer.byteLength(body) },
           timeout: timeoutMs,
+          // A connection of its own for every delivery: nothing is shared between receivers, and
+          // "was the connection established" below has one meaning.
+          agent: false,
           ...(opts.unsafeForTests?.ca ? { ca: opts.unsafeForTests.ca } : {}),
         },
         (res) => {
@@ -207,7 +227,11 @@ export function createSafePost(opts: SafePostOptions = {}): Post {
         },
       );
       let established = false;
-      req.on('socket', (socket) => socket.once('secureConnect', () => (established = true)));
+      req.on('socket', (socket) => {
+        // A socket that is not connecting any more already carried the handshake.
+        if (!socket.connecting && (socket as { secureConnecting?: boolean }).secureConnecting === false) established = true;
+        else socket.once('secureConnect', () => (established = true));
+      });
       req.on('timeout', () => req.destroy(new DeliveryError('timeout')));
       req.on('error', (e: NodeJS.ErrnoException) => {
         if (e instanceof DeliveryError) return fail(e);
@@ -346,7 +370,7 @@ export class WebhookManager {
     const key = parseSecret(delivery.secret);
     const sub = this.hub.subscription(params.name, params.arguments);
     const id = `sub_${createHash('sha256')
-      .update(canonical([agent.name, url, params.name, params.arguments ?? {}]))
+      .update(canonical([accountOf(agent), url, params.name, params.arguments ?? {}]))
       .digest('hex')
       .slice(0, 16)}`;
 
@@ -377,14 +401,14 @@ export class WebhookManager {
     }
 
     // Count the ones still being verified too, and reserve this slot before waiting on the network.
-    const held = [...this.subs.values()].filter((s) => s.agent === agent.name).length + [...this.pending.values()].filter((p) => p.agent === agent.name).length;
+    const held = [...this.subs.values()].filter((s) => s.agent === accountOf(agent)).length + [...this.pending.values()].filter((p) => p.agent === accountOf(agent)).length;
     if (held >= this.maxPerAgent) {
       throw new EventsError(ERR.ResourceExhausted, `Agent "${agent.name}" already has ${this.maxPerAgent} webhook subscriptions.`, { limit: 'subscriptions', max: this.maxPerAgent });
     }
     // Take the held watch first: if the quota is full there is no point contacting the endpoint.
-    const release = sub.name === 'state.held' ? this.hub.held.acquire(sub, agent.name) : undefined;
+    const release = sub.name === 'state.held' ? this.hub.held.acquire(sub, accountOf(agent)) : undefined;
     const verification = this.verify(id, url, key);
-    this.pending.set(id, { agent: agent.name, done: verification });
+    this.pending.set(id, { agent: accountOf(agent), done: verification });
     try {
       await verification;
     } catch (e) {
@@ -396,7 +420,7 @@ export class WebhookManager {
 
     const entry: WebhookSub = {
       id,
-      agent: agent.name,
+      agent: accountOf(agent),
       url,
       sub,
       key,
@@ -437,7 +461,7 @@ export class WebhookManager {
   unsubscribe(agent: Agent, params: { name: string; arguments?: unknown; delivery?: { url?: unknown } }): Record<string, unknown> {
     const url = parseCallbackUrl(params.delivery?.url, this.anyPort).toString();
     const id = `sub_${createHash('sha256')
-      .update(canonical([agent.name, url, params.name, params.arguments ?? {}]))
+      .update(canonical([accountOf(agent), url, params.name, params.arguments ?? {}]))
       .digest('hex')
       .slice(0, 16)}`;
     if (!this.subs.has(id)) throw new EventsError(ERR.NotFound, 'No such webhook subscription for this agent.', { kind: 'subscription' });

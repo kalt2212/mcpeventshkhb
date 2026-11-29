@@ -329,7 +329,7 @@ function parseEnvFile(text: string): Record<string, string> {
     // A quoted value may be followed by a comment; an unquoted one ends at " #".
     const quoted = /^(['"])(.*?)\1\s*(?:#.*)?$/.exec(value);
     if (quoted) value = quoted[2]!;
-    else value = value.replace(/\s+#.*$/, '');
+    else value = value.replace(/(^|\s+)#.*$/, '');
     out[m[1]!] = value;
   }
   return out;

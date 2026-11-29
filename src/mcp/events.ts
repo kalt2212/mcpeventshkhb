@@ -1,6 +1,6 @@
 import { ProtocolError, type McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { Agent } from '../agents.js';
+import { accountOf, type Agent } from '../agents.js';
 import { ERR, eventTypes, EventsError, type Subscription } from '../catalog.js';
 import type { Hub } from '../hub.js';
 import { matches } from '../match.js';
@@ -65,7 +65,7 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
     const sub = subscribe(params);
     if (sub.name === 'state.held') {
       try {
-        hub.held.touch(sub, HELD_POLL_LEASE_MS, agent?.name);
+        hub.held.touch(sub, HELD_POLL_LEASE_MS, agent && accountOf(agent));
       } catch (e) {
         throw toProtocolError(e);
       }
@@ -91,7 +91,7 @@ export function attachEvents(mcp: McpServer, hub: Hub, opts: EventsOptions = {})
     const _meta = { [SUBSCRIPTION_ID_KEY]: id };
     let release: (() => void) | undefined;
     try {
-      if (sub.name === 'state.held') release = hub.held.acquire(sub, agent?.name);
+      if (sub.name === 'state.held') release = hub.held.acquire(sub, agent && accountOf(agent));
     } catch (e) {
       throw toProtocolError(e);
     }

@@ -217,6 +217,81 @@ describe('HTTP server shared by several agents', () => {
     socket.destroy();
   }, 30_000);
 
+  it('closes a stream whose client reads, but never catches up with what is being produced', async () => {
+    const { connect: tcp } = await import('node:net');
+    await close();
+    const logs: string[] = [];
+    const slow = await startHttpServer(hub, { host: '127.0.0.1', port: 0, agents: new Map<string, Agent>([[TOKENS.alice, { name: 'alice', role: 'control' }]]), version: '0', maxStallMs: 1000, log: (m) => logs.push(m) });
+    close = slow.close;
+    const before = hub.log.listenerCount;
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'events/stream', params: { name: 'accessory.changed', cursor: null } });
+    const socket = tcp(slow.port, '127.0.0.1');
+    await new Promise<void>((r) => socket.once('connect', () => r()));
+    socket.write(
+      `POST /mcp HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\naccept: application/json, text/event-stream\r\nmcp-protocol-version: 2025-06-18\r\nauthorization: Bearer ${TOKENS.alice}\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    );
+    socket.pause();
+    // The client keeps reading, a little at a time: it is slow, not stalled.
+    let received = 0;
+    const drip = setInterval(() => {
+      const chunk = socket.read(300 * 1024) ?? socket.read();
+      if (chunk) received += chunk.length;
+    }, 100);
+    try {
+      await until(() => hub.log.listenerCount === before + 1);
+      // Events keep coming far faster than that client takes them.
+      const started = Date.now();
+      while (Date.now() - started < 6000 && hub.log.listenerCount > before) {
+        for (let i = 0; i < 400; i++) source.change(lamp.id, 'On', i % 2 ? 0 : 1);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(hub.log.listenerCount).toBe(before);
+      // It was reading right up to the end, so this is not the fully stalled case.
+      expect(received).toBeGreaterThan(500_000);
+      expect(Date.now() - started).toBeLessThan(4000);
+      expect(logs.join('\n')).toMatch(/closing a response for agent "alice": the client is not keeping up/);
+    } finally {
+      clearInterval(drip);
+      socket.destroy();
+    }
+  }, 30_000);
+
+  it('does not close a stream whose client is slow for a moment and then catches up', async () => {
+    const { connect: tcp } = await import('node:net');
+    await close();
+    const logs: string[] = [];
+    const srv = await startHttpServer(hub, { host: '127.0.0.1', port: 0, agents: new Map<string, Agent>([[TOKENS.alice, { name: 'alice', role: 'control' }]]), version: '0', maxStallMs: 800, log: (m) => logs.push(m) });
+    close = srv.close;
+    const before = hub.log.listenerCount;
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'events/stream', params: { name: 'accessory.changed', cursor: null } });
+    const socket = tcp(srv.port, '127.0.0.1');
+    await new Promise<void>((r) => socket.once('connect', () => r()));
+    socket.write(
+      `POST /mcp HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\naccept: application/json, text/event-stream\r\nmcp-protocol-version: 2025-06-18\r\nauthorization: Bearer ${TOKENS.alice}\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+    );
+    socket.pause();
+    try {
+      await until(() => hub.log.listenerCount === before + 1);
+      // A burst the client does not read at first: the socket fills up.
+      for (let batch = 0; batch < 60; batch++) {
+        for (let i = 0; i < 100; i++) source.change(lamp.id, 'On', i % 2 ? 0 : 1);
+        await new Promise((r) => setImmediate(r));
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      // Then it reads everything, and from here on events are few.
+      socket.resume();
+      socket.on('data', () => {});
+      for (let i = 0; i < 12; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+        source.change(lamp.id, 'On', i % 2 ? 0 : 1);
+      }
+      expect(hub.log.listenerCount).toBe(before + 1);
+      expect(logs).toEqual([]);
+    } finally {
+      socket.destroy();
+    }
+  }, 30_000);
+
   it('does not close a stream whose client is simply quiet', async () => {
     await close();
     const patient = await startHttpServer(hub, { host: '127.0.0.1', port: 0, agents: new Map<string, Agent>([[TOKENS.alice, { name: 'alice', role: 'control' }]]), version: '0', maxStallMs: 200 });

@@ -33,8 +33,17 @@ export function matches(e: HomeEvent, s: Subscription): boolean {
   return true;
 }
 
-function describe(a: Accessory): string {
-  return `"${a.name}" (${a.serviceType}${a.room ? ', ' + a.room : ''}, id ${a.id.slice(0, 8)})`;
+function describe(a: Accessory, idLength = 8): string {
+  return `"${a.name}" (${a.serviceType}${a.room ? ', ' + a.room : ''}, id ${a.id.slice(0, idLength)})`;
+}
+
+/** The shortest id length, from 8 up, at which these accessories all look different. */
+function distinctLength(list: Accessory[]): number {
+  const longest = Math.max(8, ...list.map((a) => a.id.length));
+  for (let n = 8; n < longest; n++) {
+    if (new Set(list.map((a) => a.id.slice(0, n))).size === list.length) return n;
+  }
+  return longest;
 }
 
 /**
@@ -47,10 +56,10 @@ export function resolveAccessory(ref: string, all: Accessory[]): Accessory {
   const hits = all.filter((a) => refMatches(ref, a.id, a.name));
   if (hits.length === 1) return hits[0]!;
   if (hits.length > 1) {
-    throw new EventsError(
-      ERR.InvalidParams,
-      `"${ref}" matches ${hits.length} accessories: ${hits.slice(0, 5).map(describe).join('; ')}. Use the id instead of the name.`,
-    );
+    const shown = hits.slice(0, 5);
+    // Long enough to tell them apart: the usual short id is exactly what failed to.
+    const n = distinctLength(shown);
+    throw new EventsError(ERR.InvalidParams, `"${ref}" matches ${hits.length} accessories: ${shown.map((a) => describe(a, n)).join('; ')}. Use one of these ids.`);
   }
   const needle = ref.toLowerCase();
   const squeezed = needle.replace(/\s+/g, '');
@@ -62,7 +71,10 @@ export function resolveAccessory(ref: string, all: Accessory[]): Accessory {
     return squeezed.length >= 4 && editDistance(squeezed, compact) <= Math.floor(Math.max(squeezed.length, compact.length) / 5);
   });
   const hint = near.length
-    ? ` Did you mean: ${near.slice(0, 5).map(describe).join('; ')}?`
+    ? ` Did you mean: ${near
+        .slice(0, 5)
+        .map((a) => describe(a))
+        .join('; ')}?`
     : all.length
       ? ' Call list_accessories to see what exists.'
       : ' No accessories are known yet; Homebridge may be unreachable.';

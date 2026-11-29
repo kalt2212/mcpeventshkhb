@@ -86,5 +86,7 @@ describe('token budget', () => {
     expect(next).toMatch(/Lamp 149/);
     expect(next).not.toMatch(/more\. Narrow/);
     expect(listAccessories(hub, { room: 'room 1' }).split('\n')).toHaveLength(31);
+    // Past the end there is nothing to list, and it says so instead of returning a bare header.
+    expect(listAccessories(hub, { offset: 500 })).toBe('No accessories from offset 500: there are 150.');
   });
 });

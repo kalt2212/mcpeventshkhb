@@ -1,9 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import { createMcpHandler, hostHeaderValidationResponse, localhostAllowedHostnames } from '@modelcontextprotocol/server';
-import type { Agent } from './agents.js';
+import { accountOf, type Agent } from './agents.js';
 import type { ChannelBridge } from './channel.js';
 import type { Hub } from './hub.js';
 import { buildServer } from './mcp/server.js';
@@ -44,7 +43,7 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_MAX_STALL_MS = 15_000;
 
 /** Headers a reverse proxy or tunnel adds. A request carrying one did not originate on this machine. */
-const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'via'];
+export const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'via'];
 
 /**
  * The hostname of a Host header, or undefined when it is anything but a plain
@@ -53,7 +52,8 @@ const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto
  * query or percent-encoding cannot be read differently by the two.
  */
 export function plainHost(header: string | undefined): string | undefined {
-  if (!header || !/^[A-Za-z0-9.-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/.test(header)) return undefined;
+  // An underscore is not valid in a DNS name, but container networks use it in service names (hb_events:8765).
+  if (!header || !/^[A-Za-z0-9._-]+(:\d{0,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{0,5})?$/.test(header)) return undefined;
   try {
     const url = new URL(`http://${header}`);
     if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) return undefined;
@@ -155,7 +155,8 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     const proxied = publicMode && PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
     const fromInternet = auth.viaUrl || publicHosts.includes(hostname) || proxied;
     const capped = fromInternet && !auth.agent.cloudControl;
-    const agent: Agent = capped ? { ...auth.agent, role: 'read' } : auth.agent;
+    // Capped, it is also a separate account: nothing it holds or cancels is the real agent's.
+    const agent: Agent = capped ? { ...auth.agent, role: 'read', account: `${auth.agent.name}@internet` } : auth.agent;
     const abort = new AbortController();
     res.on('close', () => abort.abort());
 
@@ -177,7 +178,7 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     } catch {
       // Not JSON: the MCP layer answers that.
     }
-    const key = (id: unknown) => `${agent.name}\u0000${JSON.stringify(id)}`;
+    const key = (id: unknown) => `${accountOf(agent)}\u0000${JSON.stringify(id)}`;
     if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
       const targets = inflight.get(key(message.params.requestId));
       // Two clients of the same agent can use the same id. Cancel only when it is unambiguous;
@@ -200,7 +201,7 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
     // The token never reaches the MCP layer: a path-authenticated request is rewritten to plain /mcp.
     let request: Request;
     try {
-      request = new Request(`http://${req.headers.host ?? `${opts.host}:${opts.port}`}${auth.path}`, {
+      request = new Request(`http://${req.headers.host}${auth.path}`, {
         method: req.method ?? 'GET',
         headers,
         ...(hasBody ? { body: Buffer.concat(chunks) } : {}),
@@ -223,35 +224,59 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
       res.end();
       return;
     }
-    const out = Readable.fromWeb(response.body as ReadableStream);
-    // When the client goes away, cancel the response stream so a long-lived
-    // events/stream (and its listeners, heartbeat and held watch) is released.
-    res.on('close', () => out.destroy());
-    out.on('error', () => {});
-    // A client that stops reading must not make the server hold its events in memory without limit.
-    // While the socket is full nothing more is taken from the response, so what waits is bounded by
-    // time: if the client has not caught up within maxStallMs, the connection is closed.
-    let stalled: ReturnType<typeof setTimeout> | undefined;
+    // Copy the response to the socket by hand, because two things must hold that a plain pipe does not give:
+    // when the client goes away the stream is cancelled, so a long-lived events/stream (its listeners,
+    // heartbeat and held watch) is released; and a client that does not keep up cannot make the server
+    // hold its events in memory without limit. The MCP layer queues whatever is produced, so the only
+    // thing that bounds that queue is time: from the moment the socket first fills up, the client has
+    // maxStallMs to take everything that is waiting. A client that stopped reading never does, and
+    // neither does one that reads more slowly than events are produced.
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    let behind: ReturnType<typeof setTimeout> | undefined;
     const caughtUp = () => {
-      if (stalled) clearTimeout(stalled);
-      stalled = undefined;
+      if (behind) clearTimeout(behind);
+      behind = undefined;
     };
-    out.on('data', (chunk: Buffer) => {
-      if (res.write(chunk)) return;
-      out.pause();
-      stalled = setTimeout(() => {
-        log(`closing a response for agent "${agent.name}": the client stopped reading`);
-        out.destroy();
-        res.destroy();
-      }, maxStallMs);
-      stalled.unref?.();
-      res.once('drain', () => {
-        caughtUp();
-        out.resume();
-      });
+    res.on('close', () => {
+      caughtUp();
+      void reader.cancel().catch(() => {});
     });
-    out.on('end', () => res.end());
-    res.on('close', caughtUp);
+    const room = () =>
+      new Promise<void>((resolve) => {
+        const done = () => {
+          res.off('drain', done);
+          res.off('close', done);
+          resolve();
+        };
+        res.once('drain', done);
+        res.once('close', done);
+      });
+    try {
+      for (;;) {
+        const next = reader.read();
+        if (behind) {
+          // Nothing waiting to be sent means the client has taken all there was.
+          const waiting = await Promise.race([next.then(() => true), new Promise<boolean>((resolve) => setImmediate(() => resolve(false)))]);
+          if (!waiting) caughtUp();
+        }
+        const { done, value } = await next;
+        if (done) break;
+        if (res.write(value)) continue;
+        behind ??= setTimeout(() => {
+          log(`closing a response for agent "${agent.name}": the client is not keeping up`);
+          res.destroy();
+        }, maxStallMs);
+        behind.unref?.();
+        await room();
+        if (res.destroyed) return;
+      }
+      res.end();
+    } catch {
+      // The stream was cancelled, or failed: either way there is nothing more to send.
+      if (!res.destroyed) res.end();
+    } finally {
+      caughtUp();
+    }
   };
 
   const server = createServer((req, res) => {

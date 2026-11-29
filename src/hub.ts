@@ -147,7 +147,12 @@ export class Hub {
 
   private async change(agent: Agent, ref: string, characteristic: string, value: Value): Promise<Accessory> {
     if (agent.role === 'read') {
-      throw new EventsError(ERR.Forbidden, `Agent "${agent.name}" is read-only and cannot change accessories. Do not retry: tell the user that only they can change this agent's role.`);
+      throw new EventsError(
+        ERR.Forbidden,
+        agent.account !== undefined
+          ? `Agent "${agent.name}" is read-only on connections that come from the internet or through a proxy, and cannot change accessories. Do not retry: tell the user that only they can allow it, with "cloudControl" for this agent (or --allow-cloud-control).`
+          : `Agent "${agent.name}" is read-only and cannot change accessories. Do not retry: tell the user that only they can change this agent's role.`,
+      );
     }
     const accessory = resolveAccessory(ref, this.accessories());
     const target = accessory.characteristics.find((c) => c.type.toLowerCase() === characteristic.toLowerCase());

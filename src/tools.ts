@@ -43,7 +43,8 @@ export function listAccessories(hub: Hub, args: { room?: string; type?: string; 
     const rooms = [...new Set(all.flatMap((a) => (a.room ? [a.room] : [])))].sort().join(', ');
     return withNotice(hub, `No accessories match. Types present: ${types || 'none'}. Rooms present: ${rooms || 'none (no room layout in Homebridge)'}.`);
   }
-  const offset = Math.min(Math.max(args.offset ?? 0, 0), rows.length);
+  const offset = Math.max(args.offset ?? 0, 0);
+  if (offset >= rows.length) return withNotice(hub, `No accessories from offset ${offset}: there are ${rows.length}.`);
   const page = rows.slice(offset, offset + PAGE_SIZE);
   const left = rows.length - offset - page.length;
   const more = left > 0 ? [`${left} more. Narrow with room or type, or pass offset=${offset + PAGE_SIZE}.`] : [];

@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import type { Agent } from '../agents.js';
+import { accountOf, type Agent } from '../agents.js';
 import { HOME_RULES, watchInstructions, type ChannelBridge } from '../channel.js';
 import type { Hub } from '../hub.js';
 import { claimEvent, getAccessory, listAccessories, listEventTypes, recentEvents, setAccessory, waitForEvent } from '../tools.js';
@@ -103,7 +103,7 @@ export function buildServer(hub: Hub, opts: BuildOptions): McpServer {
       timeoutSeconds: z.number().int().min(1).max(300).optional().describe('Default 60.'),
       after: z.string().optional().describe('"next" from your previous result, so nothing in between is missed.'),
     },
-    (args, signal) => waitForEvent(hub, args, signal, agent.name),
+    (args, signal) => waitForEvent(hub, args, signal, accountOf(agent)),
   );
   tool(
     'claim_event',

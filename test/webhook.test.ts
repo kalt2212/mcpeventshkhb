@@ -335,6 +335,22 @@ describe('WebhookManager', () => {
     expect(posts.filter((p) => p.body.type === 'gap')).toHaveLength(1);
   });
 
+  it('does not keep a state.held watch for a subscription whose callback could not be verified', async () => {
+    respond = () => ({ status: 500, body: '' });
+    await expect(
+      manager.subscribe(alice, {
+        name: 'state.held',
+        arguments: { accessory: 'Front Door', characteristic: 'ContactSensorState', equals: 1, forSeconds: 600 },
+        delivery: { mode: 'webhook', url: URL_OK, secret: SECRET },
+        cursor: null,
+      }),
+    ).rejects.toThrow();
+    expect(hub.held.size).toBe(0);
+    // And the failed attempt does not count against the agent's subscriptions.
+    respond = echo;
+    for (let i = 0; i < 20; i++) await manager.subscribe(alice, { name: 'sensor.triggered', arguments: { kinds: ['contact'] }, delivery: { mode: 'webhook', url: `${URL_OK}/${i}`, secret: SECRET }, cursor: null });
+  });
+
   it('releases a state.held watch when the subscription ends', async () => {
     await manager.subscribe(alice, {
       name: 'state.held',
