@@ -57,10 +57,14 @@ export function buildServer(hub: Hub, opts: BuildOptions): McpServer {
     readOnly = true,
   ) => {
     mcp.registerTool(name, { description, inputSchema: z.object(shape), annotations: { readOnlyHint: readOnly } }, async (args, ctx) => {
+      const started = Date.now();
+      const record = (status: 'ok' | 'error') => hub.history?.recordToolCall({ timestamp: new Date(started).toISOString(), agent: agent.name, action: name, status, durationMs: Date.now() - started });
       try {
         const text = await run(args as z.infer<z.ZodObject<Shape>>, ctx.mcpReq.signal);
+        record('ok');
         return { content: [{ type: 'text' as const, text }] };
       } catch (e) {
+        record('error');
         return { content: [{ type: 'text' as const, text: e instanceof Error ? e.message : String(e) }], isError: true };
       }
     });
@@ -74,9 +78,9 @@ export function buildServer(hub: Hub, opts: BuildOptions): McpServer {
       type: z.string().optional().describe('Service type, e.g. Lightbulb, ContactSensor.'),
       offset: z.number().int().min(0).optional().describe('Skip this many, for homes with more than 60.'),
     },
-    (args) => listAccessories(hub, args),
+    (args) => listAccessories(hub, args, agent),
   );
-  tool('get_accessory', 'Every characteristic of one accessory: value, writable, range.', { accessory: z.string().describe('Id or exact name.') }, (args) => getAccessory(hub, args));
+  tool('get_accessory', 'Every characteristic of one accessory: value, writable, range.', { accessory: z.string().describe('Id or exact name.') }, (args) => getAccessory(hub, args, agent));
   tool(
     'set_accessory',
     'Change one characteristic, e.g. {"accessory":"Desk Lamp","characteristic":"On","value":true}. Locks, garage doors, alarms and protected devices need the security role.',

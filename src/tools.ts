@@ -45,8 +45,8 @@ export function eventHistory(hub: Hub, args: { accessory?: string; characteristi
   return withNotice(hub, wanted.map((r) => `${r.timestamp} | ${sanitizeText(r.accessoryName, 80)} | ${sanitizeText(r.characteristic, 40)}=${sanitizeText(r.value, 80)}`).join('\n'));
 }
 
-export function listAccessories(hub: Hub, args: { room?: string; type?: string; offset?: number }): string {
-  const all = hub.accessories();
+export function listAccessories(hub: Hub, args: { room?: string; type?: string; offset?: number }, agent?: Agent): string {
+  const all = hub.accessories().filter((a) => !agent || hub.exposes(agent, a));
   const lower = (s?: string) => s?.toLowerCase();
   const rows = all.filter((a) => (!args.room || lower(a.room) === lower(args.room)) && (!args.type || lower(a.serviceType) === lower(args.type)));
   if (rows.length === 0) {
@@ -62,8 +62,9 @@ export function listAccessories(hub: Hub, args: { room?: string; type?: string; 
   return withNotice(hub, ['id | name | type | room | state', ...page.map((a) => line(a, hub)), ...more].join('\n'));
 }
 
-export function getAccessory(hub: Hub, args: { accessory: string }): string {
+export function getAccessory(hub: Hub, args: { accessory: string }, agent?: Agent): string {
   const a = resolveAccessory(args.accessory, hub.accessories());
+  if (agent && !hub.exposes(agent, a)) throw new Error(`"${a.name}" is not exposed to agent "${agent.name}".`);
   return withNotice(
     hub,
     JSON.stringify(

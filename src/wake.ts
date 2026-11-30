@@ -31,9 +31,25 @@ function signingKey(secret: string): Buffer {
   return secret.startsWith('whsec_') ? Buffer.from(secret.slice(6), 'base64') : Buffer.from(secret);
 }
 
+/** Default size limits for a wake-up, so a long note or summary cannot flood an agent's context. */
+export const WAKE_BUDGET = { maxNoteChars: 500, maxEventChars: 300 };
+
+const TRUNCATED = '... [truncated]';
+
+/** Cuts text to at most `max` characters, marking the cut. Short text is returned unchanged. */
+export function clipWake(text: string, opts: { maxEventChars?: number } = {}): string {
+  const max = opts.maxEventChars ?? WAKE_BUDGET.maxEventChars;
+  return text.length <= max ? text : text.slice(0, max) + TRUNCATED;
+}
+
 /** The text an agent reads when it is woken. Fixed shape; everything from the home is already sanitised. */
-export function wakeText(content: string, meta: Record<string, string>): string {
-  if (meta.event === 'summary' || meta.event === 'watch_lost' || meta.event === 'test') return `[home] ${content}`;
+export function wakeText(content: string, meta: Record<string, string>, budget: { maxNoteChars?: number; maxEventChars?: number } = {}): string {
+  if (meta.event === 'summary' || meta.event === 'watch_lost' || meta.event === 'test') return `[home] ${clipWake(content, budget)}`;
+  const maxNote = budget.maxNoteChars ?? WAKE_BUDGET.maxNoteChars;
+  const lines = content.split('\n');
+  const bounded = lines.map((l) => (l.startsWith('note: ') && l.length - 6 > maxNote ? `note: ${l.slice(6, 6 + maxNote)}${TRUNCATED}` : l));
+  const [summary = '', ...rest] = bounded;
+  content = [clipWake(summary, budget), ...rest].join('\n');
   const ids = ['event_id', 'accessory_id', 'watch_id', 'caused_by', 'priority']
     .filter((k) => meta[k] !== undefined)
     .map((k) => `${k}=${meta[k]}`)

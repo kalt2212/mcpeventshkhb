@@ -26,6 +26,10 @@ export interface Agent {
    * agent has.
    */
   account?: string;
+  /** Accessory names or ids this agent may see and change. Absent means all of them. */
+  exposed?: string[];
+  /** Refuses every change, whatever the role. */
+  readOnly?: boolean;
 }
 
 /** The name limits and in-flight requests are kept under. It can never equal another agent's name: names cannot contain "@". */

@@ -364,7 +364,9 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
       agents.forEach((a, i) => {
         const where = `Config file ${configPath}: agents[${i}]`;
         if (!isRecord(a)) fail(`${where} must be an object with "name", "tokenEnv" and "role".`);
-        const { name, tokenEnv, role, cloudControl, urlTokenEnv, wake, webhookId } = a;
+        const { name, tokenEnv, role, cloudControl, urlTokenEnv, wake, webhookId, exposed, readOnly } = a;
+        if (readOnly !== undefined && typeof readOnly !== 'boolean') fail(`${where}.readOnly must be true or false.`);
+        if (exposed !== undefined && (!Array.isArray(exposed) || !exposed.every((e) => typeof e === 'string' && e.trim() !== ''))) fail(`${where}.exposed must be a list of accessory names or ids.`);
         if (cloudControl !== undefined && typeof cloudControl !== 'boolean') fail(`${where}.cloudControl must be true or false.`);
         if (webhookId !== undefined && webhookId !== 'message' && webhookId !== 'event') fail(`${where}.webhookId must be "message" or "event".`);
         if (typeof name !== 'string' || !AGENT_NAME.test(name)) fail(`${where}.name must be 1-32 letters, digits, "-" or "_".`);
@@ -377,7 +379,14 @@ function readConfigFile(configPath: string, readFile: (path: string) => string, 
         if (!secret || secret.length < 16) fail(`${where}: environment variable ${tokenEnv} must hold a secret of at least 16 characters.`);
         if (config.http!.agents.has(secret) || config.http!.urlTokens.has(secret)) fail(`${where}: ${tokenEnv} holds the same token as another agent; every agent needs its own.`);
         names.add(name);
-        const agent: Agent = { name, role: role as Role, ...(cloudControl ? { cloudControl: true } : {}), ...(webhookId === 'event' ? { webhookId: 'event' as const } : {}) };
+        const agent: Agent = {
+          name,
+          role: role as Role,
+          ...(cloudControl ? { cloudControl: true } : {}),
+          ...(webhookId === 'event' ? { webhookId: 'event' as const } : {}),
+          ...(readOnly === true ? { readOnly: true } : {}),
+          ...(exposed !== undefined ? { exposed: [...exposed] } : {}),
+        };
         config.http!.agents.set(secret, agent);
         if (urlTokenEnv !== undefined) {
           if (typeof urlTokenEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(urlTokenEnv)) fail(`${where}.urlTokenEnv must be the NAME of an environment variable.`);

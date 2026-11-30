@@ -67,6 +67,8 @@ export class Hub {
   readonly claims: Claims;
   readonly history?: EventHistory;
   private readonly attribution: Attribution;
+  /** Last write queued per accessory id: writes to one device run one after another. */
+  private readonly writeQueue = new Map<string, Promise<unknown>>();
   private readonly engine: EventEngine;
   private readonly protectedRefs: string[];
   private readonly logger: (message: string) => void;
@@ -140,6 +142,11 @@ export class Hub {
     return CRITICAL_TYPES.has(a.serviceType) || this.protectedRefs.some((ref) => refMatches(ref, a.id, a.name));
   }
 
+  /** Whether an agent may see and change this accessory: everything, unless the owner listed what it is exposed to. */
+  exposes(agent: Agent, a: Accessory): boolean {
+    return agent.exposed === undefined || agent.exposed.some((ref) => refMatches(ref, a.id, a.name));
+  }
+
   /** Whether the control role may operate this accessory: an everyday type on the allowlist, and not protected. */
   private controlAllowed(a: Accessory): boolean {
     return CONTROL_SAFE_TYPES.has(a.serviceType) && !this.isProtected(a);
@@ -183,7 +190,7 @@ export class Hub {
   async setAccessory(agent: Agent, ref: string, characteristic: string, value: Value): Promise<Accessory> {
     const what = `${sanitizeText(characteristic, 40)}=${sanitizeText(String(value), 40)}`;
     try {
-      const result = await this.change(agent, ref, characteristic, value);
+      const result = await this.serialized(ref, () => this.change(agent, ref, characteristic, value));
       this.logger(`audit: agent "${agent.name}" set "${sanitizeText(result.name)}" ${what}`);
       return result;
     } catch (e) {
@@ -192,7 +199,27 @@ export class Hub {
     }
   }
 
+  /**
+   * Runs writes to the same accessory one after another, so two agents (or two
+   * calls of one agent) cannot interleave on a device. Keyed by the reference
+   * as given; a write that cannot resolve still fails inside its own turn.
+   */
+  private serialized<T>(ref: string, run: () => Promise<T>): Promise<T> {
+    const key = this.accessories().find((a) => refMatches(ref, a.id, a.name))?.id ?? ref;
+    const previous = this.writeQueue.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(run);
+    const tail = next.catch(() => {});
+    this.writeQueue.set(key, tail);
+    void tail.then(() => {
+      if (this.writeQueue.get(key) === tail) this.writeQueue.delete(key);
+    });
+    return next;
+  }
+
   private async change(agent: Agent, ref: string, characteristic: string, value: Value): Promise<Accessory> {
+    if (agent.readOnly) {
+      throw new EventsError(ERR.Forbidden, `Agent "${agent.name}" is read-only and cannot change accessories. Do not retry: tell the user that only they can change this agent's settings.`);
+    }
     if (agent.role === 'read') {
       throw new EventsError(
         ERR.Forbidden,
@@ -206,6 +233,9 @@ export class Hub {
       throw new EventsError(ERR.InvalidParams, `The value for "${sanitizeText(characteristic, 40)}" must be a single true/false, number or text, not an object or list.`);
     }
     const accessory = resolveAccessory(ref, this.accessories());
+    if (!this.exposes(agent, accessory)) {
+      throw new EventsError(ERR.Forbidden, `"${accessory.name}" is not exposed to agent "${agent.name}". Do not retry: tell the user it must be added to this agent's exposed list.`);
+    }
     const target = accessory.characteristics.find((c) => c.type.toLowerCase() === characteristic.toLowerCase());
     const writable = accessory.characteristics.filter((c) => c.canWrite).map((c) => c.type);
     if (!target) {
