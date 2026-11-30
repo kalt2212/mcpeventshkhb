@@ -1,0 +1,1 @@
+#!/usr/bin/env shn# One-command check on a development machine: starts a real Homebridge withn# simulated accessories and drives the server end to end (no real home needed).nset -encd "$(dirname "$0")/.."nnpm cinnpm run test:integrationn
