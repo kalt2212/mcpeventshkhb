@@ -20,6 +20,12 @@ export class EventsError extends Error {
   }
 }
 
+/** A numeric bound: above one value, below one value, or a band between two. */
+export interface Threshold {
+  above?: number;
+  below?: number;
+}
+
 export interface Subscription {
   name: EventName;
   kinds?: SensorKind[];
@@ -32,6 +38,8 @@ export interface Subscription {
   includeAgentCaused?: boolean;
   /** Only events inside this time of day (minutes since local midnight; `from` included, `to` excluded; may cross midnight). */
   during?: { from: number; to: number };
+  /** Edge trigger on a numeric characteristic: fires only when it crosses the bound or enters or leaves the band. */
+  threshold?: Threshold;
 }
 
 const SENSOR_KINDS: SensorKind[] = ['contact', 'motion', 'occupancy', 'leak', 'smoke', 'co'];
@@ -156,7 +164,7 @@ const ALLOWED: Record<EventName, string[]> = {
   'sensor.cleared': ['kinds', 'accessory', 'room', 'includeAgentCaused', 'during'],
   'security.changed': ['accessory', 'includeAgentCaused', 'during'],
   'state.held': [...HELD_REQUIRED, 'during'],
-  'accessory.changed': ['accessory', 'room', 'characteristic', 'includeAgentCaused', 'during'],
+  'accessory.changed': ['accessory', 'room', 'characteristic', 'includeAgentCaused', 'during', 'threshold'],
 };
 
 /** Parses "HH:MM-HH:MM" into minutes since midnight. */
@@ -171,6 +179,23 @@ function parseDuring(raw: unknown): { from: number; to: number } {
   const to = toH * 60 + toM;
   if (from === to) throw invalid(`${format} A window that starts and ends at the same time covers nothing; leave "during" out for the whole day.`);
   return { from, to };
+}
+
+/** Parses {above?, below?}: numbers only, at least one bound, and above < below when both are given. */
+function parseThreshold(raw: unknown): Threshold {
+  const format = '"threshold" must be an object with "above" and/or "below" numbers, e.g. {"above": 60} or {"above": 10, "below": 20}.';
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw invalid(format);
+  const t = raw as Record<string, unknown>;
+  for (const key of Object.keys(t)) if (key !== 'above' && key !== 'below') throw invalid(format);
+  const { above, below } = t;
+  if (above === undefined && below === undefined) throw invalid(format);
+  for (const v of [above, below]) {
+    if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) throw invalid(format);
+  }
+  if (above !== undefined && below !== undefined && (above as number) >= (below as number)) {
+    throw invalid(`"above" (${above}) must be less than "below" (${below}) for a band.`);
+  }
+  return { ...(above !== undefined ? { above: above as number } : {}), ...(below !== undefined ? { below: below as number } : {}) };
 }
 
 function invalid(message: string): EventsError {
@@ -208,6 +233,11 @@ export function parseArgs(name: string, args: unknown): Subscription {
       throw invalid(`"kinds" must be a non-empty array of: ${SENSOR_KINDS.join(', ')}.`);
     }
     sub.kinds = kinds as SensorKind[];
+  }
+  if (a.threshold !== undefined) {
+    if (eventName !== 'accessory.changed') throw invalid('"threshold" is only valid for accessory.changed.');
+    if (!sub.characteristic) throw invalid('"threshold" needs a "characteristic" to measure, e.g. CurrentRelativeHumidity.');
+    sub.threshold = parseThreshold(a.threshold);
   }
   if (eventName === 'state.held') {
     for (const key of HELD_REQUIRED) {

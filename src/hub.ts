@@ -3,6 +3,7 @@ import { ERR, EventsError, parseArgs, type Subscription } from './catalog.js';
 import { EventEngine } from './engine.js';
 import { HeldWatches } from './held.js';
 import type { EventHistory } from './history.js';
+import { ThresholdWatches } from './threshold.js';
 import { EventLog } from './log.js';
 import { matches, refMatches, resolveAccessory } from './match.js';
 import { sanitizeText } from './sanitize.js';
@@ -64,6 +65,7 @@ export class Hub {
   readonly source: AccessorySource;
   readonly log: EventLog;
   readonly held: HeldWatches;
+  readonly thresholds: ThresholdWatches;
   readonly claims: Claims;
   readonly history?: EventHistory;
   private readonly attribution: Attribution;
@@ -93,10 +95,12 @@ export class Hub {
       }
     });
     this.attribution = new Attribution(10_000, this.now);
+    this.thresholds = new ThresholdWatches((e) => this.log.append(e));
     this.held = new HeldWatches({ list: () => this.source.list(), emit: (e) => this.log.append(e), connected: () => this.source.connected });
     if (!this.source.connected) this.disconnectedSince = this.now();
     this.source.on('change', (c) => {
       this.held.onChange(c);
+      this.thresholds.onChange(c);
       const agent = this.attribution.causedBy(c.accessory.id, c.characteristic, c.value);
       for (const e of this.engine.process(c)) this.log.append(agent ? { ...e, data: { ...e.data, causedBy: agent } } : e);
     });

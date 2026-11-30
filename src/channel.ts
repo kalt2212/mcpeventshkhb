@@ -60,6 +60,8 @@ export interface StoredWatch {
   once?: boolean;
   /** Absolute time, so a watch does not get a new lease of life from a restart. */
   expiresAt?: number;
+  /** Last side of a threshold, so a restart resumes the edge trigger instead of re-firing. */
+  lastSide?: 'above' | 'below' | 'inside' | 'outside';
 }
 
 export interface SavedWatches {

@@ -51,6 +51,8 @@ export interface EventData {
   heldSeconds?: number;
   /** Name of the agent whose set_accessory call caused this change, when known. */
   causedBy?: string;
+  /** Set on a threshold-crossing event: the bound that was crossed. */
+  threshold?: { above?: number; below?: number };
 }
 
 export interface HomeEvent {
