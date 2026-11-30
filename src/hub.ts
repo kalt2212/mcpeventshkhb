@@ -269,6 +269,19 @@ export class Hub {
       if ((min !== undefined && value < min) || (max !== undefined && value > max)) {
         throw new EventsError(ERR.InvalidParams, `${target.type} must be between ${min ?? '-∞'} and ${max ?? '∞'}.`);
       }
+      // An enumerated set is exact; it wins over a step, as in HAP.
+      if (target.validValues !== undefined) {
+        if (!target.validValues.includes(value)) {
+          throw new EventsError(ERR.InvalidParams, `${target.type} must be one of ${target.validValues.join(', ')}.`);
+        }
+      } else if (target.step !== undefined && target.step > 0) {
+        // Steps are counted from minValue (0 when unset), as HAP does. Compared with a tolerance for float error.
+        const origin = min ?? 0;
+        const k = (value - origin) / target.step;
+        if (Math.abs(k - Math.round(k)) > 1e-9) {
+          throw new EventsError(ERR.InvalidParams, `${target.type} must change in steps of ${target.step} from ${origin}.`);
+        }
+      }
     } else if (target.format === 'string') {
       if (typeof value === 'string' && value.length > MAX_STRING_LENGTH) {
         throw new EventsError(ERR.InvalidParams, `${target.type} must be at most ${MAX_STRING_LENGTH} characters.`);

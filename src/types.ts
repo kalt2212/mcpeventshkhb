@@ -7,6 +7,10 @@ export interface Characteristic {
   canWrite: boolean;
   minValue?: number;
   maxValue?: number;
+  /** Smallest allowed change, counted from minValue (HAP minStep). */
+  step?: number;
+  /** Exact allowed values when the characteristic has an enumerated set (HAP valid-values). */
+  validValues?: number[];
   unit?: string;
 }
 
