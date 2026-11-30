@@ -49,8 +49,12 @@ MCP Events (SEP-3415, beta) and Claude Code channels (research preview).
 - Writes to the same accessory are serialized, so two agents cannot interleave on one device.
 - Wake-ups have a size budget: long notes and summaries are cut and marked as truncated.
 - Every tool call is recorded in SQLite (agent, action, status, duration) for review.
+- Area context: list by room, and wake-ups name the room of the accessory that changed.
+- Numeric threshold triggers fire on a real crossing only (edge-triggered). The side is saved, so a restart does not cause a spurious wake-up.
+- Metadata checks refuse a value outside the characteristic's step or valid values, before it is written.
+- Scene triggers: HomeKit scenes are not exposed by Homebridge, so expose a scene as a Switch and watch it.
 
-Tests: 438 passing unit tests across 30 test files, plus 39 integration tests against a real Homebridge.
+Tests: 474 passing unit tests across 37 test files, plus 39 integration tests against a real Homebridge.
 
 Try it:
 
