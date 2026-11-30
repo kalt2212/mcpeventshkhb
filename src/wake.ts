@@ -50,7 +50,7 @@ export function wakeText(content: string, meta: Record<string, string>, budget: 
   const bounded = lines.map((l) => (l.startsWith('note: ') && l.length - 6 > maxNote ? `note: ${l.slice(6, 6 + maxNote)}${TRUNCATED}` : l));
   const [summary = '', ...rest] = bounded;
   content = [clipWake(summary, budget), ...rest].join('\n');
-  const ids = ['event_id', 'accessory_id', 'watch_id', 'caused_by', 'priority']
+  const ids = ['event_id', 'accessory_id', 'room', 'watch_id', 'caused_by', 'priority']
     .filter((k) => meta[k] !== undefined)
     .map((k) => `${k}=${meta[k]}`)
     .join(' ');

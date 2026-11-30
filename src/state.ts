@@ -15,13 +15,16 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 /** Keeps only what is really a saved watch; anything else in the file is ignored. */
 function readWatch(raw: unknown): StoredWatch | undefined {
   if (!isRecord(raw)) return undefined;
-  const { id, event, arguments: args, note, once, expiresAt } = raw;
+  const { id, event, arguments: args, note, once, expiresAt, lastSide } = raw;
   if (typeof id !== 'string' || !/^w[1-9]\d{0,8}$/.test(id) || typeof event !== 'string') return undefined;
   if (args !== undefined && !isRecord(args)) return undefined;
   if (note !== undefined && typeof note !== 'string') return undefined;
   if (once !== undefined && typeof once !== 'boolean') return undefined;
   if (expiresAt !== undefined && (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt))) return undefined;
+  const sides = ['above', 'below', 'inside', 'outside'];
+  const side = typeof lastSide === 'string' && sides.includes(lastSide) ? (lastSide as StoredWatch['lastSide']) : undefined;
   return {
+    ...(side !== undefined ? { lastSide: side } : {}),
     id,
     event,
     ...(args !== undefined ? { arguments: args } : {}),

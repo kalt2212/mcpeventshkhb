@@ -56,7 +56,7 @@ simulados, incluido el caso de tres agentes con roles distintos, el reinicio de
 Homebridge, una sesión interactiva real de Claude Code que se despierta sola,
 el paquete instalado sin dependencias de desarrollo, la imagen Docker, y el
 recorrido completo de un usuario nuevo: `init`, `doctor`, vigilancia, reinicio
-del servidor y vigilancia que sigue despertando al agente. Pruebas: 438 unitarias
+del servidor y vigilancia que sigue despertando al agente. Pruebas: 474 unitarias
 en 30 ficheros, más 39 de integración. Ver también
 [Límites conocidos](#límites-conocidos).
 

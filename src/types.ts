@@ -7,6 +7,10 @@ export interface Characteristic {
   canWrite: boolean;
   minValue?: number;
   maxValue?: number;
+  /** Smallest allowed change, counted from minValue (HAP minStep). */
+  step?: number;
+  /** Exact allowed values when the characteristic has an enumerated set (HAP valid-values). */
+  validValues?: number[];
   unit?: string;
 }
 
@@ -51,6 +55,8 @@ export interface EventData {
   heldSeconds?: number;
   /** Name of the agent whose set_accessory call caused this change, when known. */
   causedBy?: string;
+  /** Set on a threshold-crossing event: the bound that was crossed. */
+  threshold?: { above?: number; below?: number };
 }
 
 export interface HomeEvent {

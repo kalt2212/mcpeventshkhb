@@ -3,6 +3,8 @@ import { ERR, EventsError, parseArgs, type Subscription } from './catalog.js';
 import { EventEngine } from './engine.js';
 import { HeldWatches } from './held.js';
 import type { EventHistory } from './history.js';
+import { ThresholdWatches } from './threshold.js';
+import type { WatchStore } from './channel.js';
 import { EventLog } from './log.js';
 import { matches, refMatches, resolveAccessory } from './match.js';
 import { sanitizeText } from './sanitize.js';
@@ -47,6 +49,9 @@ export interface HubOptions {
   now?: () => number;
   /** Durable history of every event; without it events live only in memory. */
   history?: EventHistory;
+  /** Where threshold watches are saved, so they are rebuilt with their side after a restart. */
+  thresholdStore?: WatchStore;
+  thresholdOwner?: string;
 }
 
 /** How long a held-state watch made by wait_for_event outlives the wait, so the next wait continues it. */
@@ -64,6 +69,7 @@ export class Hub {
   readonly source: AccessorySource;
   readonly log: EventLog;
   readonly held: HeldWatches;
+  readonly thresholds: ThresholdWatches;
   readonly claims: Claims;
   readonly history?: EventHistory;
   private readonly attribution: Attribution;
@@ -93,10 +99,12 @@ export class Hub {
       }
     });
     this.attribution = new Attribution(10_000, this.now);
+    this.thresholds = new ThresholdWatches((e) => this.log.append(e), opts.thresholdStore ? { store: opts.thresholdStore, owner: opts.thresholdOwner ?? 'shared' } : undefined);
     this.held = new HeldWatches({ list: () => this.source.list(), emit: (e) => this.log.append(e), connected: () => this.source.connected });
     if (!this.source.connected) this.disconnectedSince = this.now();
     this.source.on('change', (c) => {
       this.held.onChange(c);
+      this.thresholds.onChange(c);
       const agent = this.attribution.causedBy(c.accessory.id, c.characteristic, c.value);
       for (const e of this.engine.process(c)) this.log.append(agent ? { ...e, data: { ...e.data, causedBy: agent } } : e);
     });
@@ -264,6 +272,19 @@ export class Hub {
       const { minValue: min, maxValue: max } = target;
       if ((min !== undefined && value < min) || (max !== undefined && value > max)) {
         throw new EventsError(ERR.InvalidParams, `${target.type} must be between ${min ?? '-∞'} and ${max ?? '∞'}.`);
+      }
+      // An enumerated set is exact; it wins over a step, as in HAP.
+      if (target.validValues !== undefined) {
+        if (!target.validValues.includes(value)) {
+          throw new EventsError(ERR.InvalidParams, `${target.type} must be one of ${target.validValues.join(', ')}.`);
+        }
+      } else if (target.step !== undefined && target.step > 0) {
+        // Steps are counted from minValue (0 when unset), as HAP does. Compared with a tolerance for float error.
+        const origin = min ?? 0;
+        const k = (value - origin) / target.step;
+        if (Math.abs(k - Math.round(k)) > 1e-9) {
+          throw new EventsError(ERR.InvalidParams, `${target.type} must change in steps of ${target.step} from ${origin}.`);
+        }
       }
     } else if (target.format === 'string') {
       if (typeof value === 'string' && value.length > MAX_STRING_LENGTH) {

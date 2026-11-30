@@ -2,7 +2,7 @@
 
 [![kalt2212/mcpeventshkhb MCP server](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb/badges/score.svg)](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb)
 
-[![CI](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml/badge.svg)](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml) ![tests](https://img.shields.io/badge/tests-438%20passing-brightgreen) [![npm](https://img.shields.io/npm/v/homebridge-events-mcp)](https://www.npmjs.com/package/homebridge-events-mcp) ![homebridge-plugin](https://img.shields.io/badge/homebridge-plugin-493a6a) ![node](https://img.shields.io/badge/node-%3E%3D22-339933) ![license](https://img.shields.io/badge/license-MIT-blue) ![tokens](https://img.shields.io/badge/tokens%20while%20idle-0-brightgreen)
+[![CI](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml/badge.svg)](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml) ![tests](https://img.shields.io/badge/tests-474%20passing-brightgreen) [![npm](https://img.shields.io/npm/v/homebridge-events-mcp)](https://www.npmjs.com/package/homebridge-events-mcp) ![homebridge-plugin](https://img.shields.io/badge/homebridge-plugin-493a6a) ![node](https://img.shields.io/badge/node-%3E%3D22-339933) ![license](https://img.shields.io/badge/license-MIT-blue) ![tokens](https://img.shields.io/badge/tokens%20while%20idle-0-brightgreen)
 
 <p align="center">
   <img src="assets/demo.svg" alt="Terminal demo: the doctor command passes, the server starts, and a door event wakes the agent" width="860">
@@ -27,6 +27,10 @@ agent that was doing nothing, at no token cost, until that moment.
 - **Serialized writes.** Writes to the same accessory run one after another, so two agents cannot interleave on one device.
 - **Wake-up token budget.** A long note or event summary is cut to a fixed size and marked `... [truncated]`, so one wake-up cannot flood an agent's context.
 - **SQLite tool telemetry.** Every tool call is recorded in the SQLite file with agent, action, status and duration, for review.
+- **Area context.** `list_accessories` can group by room (`groupBy room`), and a wake-up names the room of the accessory that changed (`room=`), so an agent knows where a change happened.
+- **Numeric threshold triggers.** A watch fires only when a reading crosses a bound (edge-triggered), not on every reading above it. The side each watch was on is saved, so a restart resumes the watch without a spurious wake-up.
+- **Characteristic metadata checks.** A value that does not match the characteristic (its step from `minValue`, or its `valid-values`) is refused before it is written to Homebridge (fail closed).
+- **Scene triggers through a switch.** HomeKit scenes are not exposed by Homebridge. To trigger one from an agent, expose the scene as a Switch and watch its `On` characteristic; each turn-on fires once.
 
 ## How it works
 
@@ -395,7 +399,7 @@ Version 0.1, experimental. It builds on two things that can still change: MCP
 Events (SEP-3415, beta) and Claude Code channels (research preview).
 
 Tested end to end against a real Homebridge 2.5 with simulated accessories:
-438 unit tests across 30 test files and 39 integration tests, including a Homebridge restart, three
+474 unit tests across 37 test files and 39 integration tests, including a Homebridge restart, three
 agents with different roles, the packed package installed without development
 dependencies, and the path a new user follows (init, doctor, a watch, a server
 restart, the watch still waking the agent).

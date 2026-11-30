@@ -45,7 +45,7 @@ export function eventHistory(hub: Hub, args: { accessory?: string; characteristi
   return withNotice(hub, wanted.map((r) => `${r.timestamp} | ${sanitizeText(r.accessoryName, 80)} | ${sanitizeText(r.characteristic, 40)}=${sanitizeText(r.value, 80)}`).join('\n'));
 }
 
-export function listAccessories(hub: Hub, args: { room?: string; type?: string; offset?: number }, agent?: Agent): string {
+export function listAccessories(hub: Hub, args: { room?: string; type?: string; offset?: number; groupBy?: 'room' }, agent?: Agent): string {
   const all = hub.accessories().filter((a) => !agent || hub.exposes(agent, a));
   const lower = (s?: string) => s?.toLowerCase();
   const rows = all.filter((a) => (!args.room || lower(a.room) === lower(args.room)) && (!args.type || lower(a.serviceType) === lower(args.type)));
@@ -59,6 +59,11 @@ export function listAccessories(hub: Hub, args: { room?: string; type?: string; 
   const page = rows.slice(offset, offset + PAGE_SIZE);
   const left = rows.length - offset - page.length;
   const more = left > 0 ? [`${left} more. Narrow with room or type, or pass offset=${offset + PAGE_SIZE}.`] : [];
+  if (args.groupBy === 'room') {
+    const rooms = [...new Set(page.map((a) => (a.room ? sanitizeText(a.room) : '')))].sort((x, y) => (x === '' ? 1 : y === '' ? -1 : x.localeCompare(y)));
+    const sections = rooms.map((r) => [r ? `## ${r}` : '## (no room)', ...page.filter((a) => (a.room ? sanitizeText(a.room) : '') === r).map((a) => line(a, hub))].join('\n'));
+    return withNotice(hub, [...sections, ...more].join('\n'));
+  }
   return withNotice(hub, ['id | name | type | room | state', ...page.map((a) => line(a, hub)), ...more].join('\n'));
 }
 

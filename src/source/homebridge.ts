@@ -10,7 +10,18 @@ interface UiCharacteristic {
   canWrite: boolean;
   minValue?: number | null;
   maxValue?: number | null;
+  minStep?: number | null;
+  'valid-values'?: number[] | null;
   unit?: string | null;
+}
+
+/** The metadata this server checks before a write. Wire names: minStep and valid-values (hap-client, hap-nodejs). */
+export function toAccessoryMetadata(c: { minStep?: unknown; 'valid-values'?: unknown }): { step?: number; validValues?: number[] } {
+  const out: { step?: number; validValues?: number[] } = {};
+  if (typeof c.minStep === 'number' && Number.isFinite(c.minStep)) out.step = c.minStep;
+  const vv = c['valid-values'];
+  if (Array.isArray(vv) && vv.every((v) => typeof v === 'number' && Number.isFinite(v))) out.validValues = vv as number[];
+  return out;
 }
 
 interface UiService {
@@ -413,6 +424,7 @@ export class HomebridgeSource implements AccessorySource {
       canWrite: Boolean(c.canWrite),
       ...(typeof c.minValue === 'number' ? { minValue: c.minValue } : {}),
       ...(typeof c.maxValue === 'number' ? { maxValue: c.maxValue } : {}),
+      ...toAccessoryMetadata(c),
       ...(c.unit ? { unit: sanitizeText(c.unit) } : {}),
     }));
     const room = this.rooms.get(service.uniqueId);
