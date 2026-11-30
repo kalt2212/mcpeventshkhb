@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="340" viewBox="0 0 860 340" font-family="monospace" font-size="15">
+  <rect width="860" height="340" rx="10" fill="#0d1117"/>
+  <text x="24" y="36" fill="#8b949e">$ homebridge-events-mcp doctor --http --env-file ~/.homebridge-events-mcp/server.env</text>
+  <text x="24" y="66" fill="#3fb950">ok    Signed in to Homebridge at http://127.0.0.1:8581 as admin.</text>
+  <text x="24" y="90" fill="#3fb950">ok    23 accessories, of which 6 sensors (doors, motion, leak, smoke).</text>
+  <text x="24" y="130" fill="#8b949e">$ homebridge-events-mcp --http --env-file ~/.homebridge-events-mcp/server.env</text>
+  <text x="24" y="160" fill="#c9d1d9">Watch set by agent openclaw: state.held Garage Door, 600 s.</text>
+  <text x="24" y="200" fill="#d29922">[home event: sensor.triggered] Front Door: contact opened</text>
+  <text x="24" y="224" fill="#d29922">note: Tell the user the front door opened.</text>
+  <text x="24" y="264" fill="#8b949e">Agent woken. Idle time costs 0 tokens.</text>
+</svg>

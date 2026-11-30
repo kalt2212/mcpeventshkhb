@@ -2,6 +2,10 @@
 
 [![kalt2212/mcpeventshkhb MCP server](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb/badges/score.svg)](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb)
 
+<p align="center">
+  <img src="assets/demo.svg" alt="Terminal demo: the doctor command passes, the server starts, and a door event wakes the agent" width="860">
+</p>
+
 **Your home wakes your AI agent.** An MCP server that turns what happens in a
 [Homebridge](https://homebridge.io) home into events, and delivers them to an
 agent that was doing nothing, at no token cost, until that moment.
@@ -81,6 +85,9 @@ with Apple Home does not accept a second controller.
 
 ## Quickstart (about 60 seconds)
 
+**One command to install:** `npm install -g homebridge-events-mcp` (Node.js 22+). To check the CLI without installing, run `npx homebridge-events-mcp --help`.
+
+
 Run these commands on the machine where Homebridge runs. Replace `openclaw` with
 `hermes`, `claude-code` or `webhook` if that is your agent.
 
@@ -124,6 +131,14 @@ Add `--test-wake` to `doctor` to send one real wake-up to each agent.
 
 Then tell your agent what to watch in plain words, for example: *"Watch the front
 door and tell me if it opens between 23:00 and 07:00."*
+
+## Quick testing without a home
+
+To see the whole server work before you connect a real Homebridge, run the end-to-end test. It starts a real Homebridge with simulated accessories and drives the server through it:
+
+```bash
+./examples/quick-test.sh
+```
 
 ## Commands at a glance
 
