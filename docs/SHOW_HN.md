@@ -35,12 +35,6 @@ What it does today:
 - Sensor text from the house is sanitised and sent as data, never as instructions.
 - Refuses to send a password or token unencrypted to another machine unless you
   explicitly allow plain HTTP.
-
-What it does not do: it does not talk to HomeKit directly. Accessories paired with
-Apple Home do not accept a second controller, so it needs Homebridge. It is
-version 0.1 and experimental. It depends on two things that may still change:
-MCP Events (SEP-3415, beta) and Claude Code channels (research preview).
-
 - A native Homebridge platform plugin: it runs inside Homebridge, with no separate process to start.
 - Event history in SQLite, so the watches and the history survive restarts.
 - Integer HomeKit characteristics (int, uint8 to uint64) now reject fractional values such as 50.5, so an agent cannot send a bad value to Homebridge.
@@ -53,6 +47,11 @@ MCP Events (SEP-3415, beta) and Claude Code channels (research preview).
 - Numeric threshold triggers fire on a real crossing only (edge-triggered). The side is saved, so a restart does not cause a spurious wake-up.
 - Metadata checks refuse a value outside the characteristic's step or valid values, before it is written.
 - Scene triggers: HomeKit scenes are not exposed by Homebridge, so expose a scene as a Switch and watch it.
+
+What it does not do: it does not talk to HomeKit directly. Accessories paired with
+Apple Home do not accept a second controller, so it needs Homebridge. It is
+version 0.1 and experimental. It depends on two things that may still change:
+MCP Events (SEP-3415, beta) and Claude Code channels (research preview).
 
 Tests: 474 passing unit tests across 37 test files, plus 39 integration tests against a real Homebridge.
 
