@@ -3,6 +3,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
 import { accountOf, type Agent } from './agents.js';
+import { assertCallbackHostAllowed } from './callback-allowlist.js';
 import { ERR, EventsError, type Subscription } from './catalog.js';
 import { isPriority } from './engine.js';
 import type { Hub } from './hub.js';
@@ -305,6 +306,8 @@ export interface WebhookOptions {
   suspendAfter?: number;
   /** Tests only: accept callback URLs on any port. */
   unsafeAllowAnyPort?: boolean;
+  /** Hostnames a callback URL may use, when the owner has set an allowlist. Empty means no allowlist. */
+  allowedCallbackHosts?: readonly string[];
   setTimer?: (cb: () => void, ms: number) => Timer;
   clearTimer?: (t: Timer) => void;
   log?: (message: string) => void;
@@ -338,6 +341,7 @@ export class WebhookManager {
   /** Subscriptions whose endpoint is still being verified: id → who asked, and the outcome. */
   private pending = new Map<string, { agent: string; done: Promise<void> }>();
   private readonly anyPort: boolean;
+  private readonly allowedHosts: readonly string[];
   private readonly post: Post;
   private readonly now: () => number;
   private readonly retryDelays: number[];
@@ -367,6 +371,7 @@ export class WebhookManager {
     this.priorityLimit = opts.priorityPerAccessoryPerMinute ?? 3;
     this.suspendAfter = opts.suspendAfter ?? 10;
     this.anyPort = opts.unsafeAllowAnyPort === true;
+    this.allowedHosts = opts.allowedCallbackHosts ?? [];
     this.setTimer = opts.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimer = opts.clearTimer ?? ((t) => clearTimeout(t));
     this.log = opts.log ?? (() => {});
@@ -381,7 +386,9 @@ export class WebhookManager {
     if (delivery.mode !== undefined && delivery.mode !== 'webhook') {
       throw new EventsError(ERR.Unsupported, 'events/subscribe is only for webhook delivery.', { feature: 'deliveryMode', value: String(delivery.mode) });
     }
-    const url = parseCallbackUrl(delivery.url, this.anyPort).toString();
+    const parsed = parseCallbackUrl(delivery.url, this.anyPort);
+    assertCallbackHostAllowed(parsed, this.allowedHosts);
+    const url = parsed.toString();
     const key = parseSecret(delivery.secret);
     const sub = this.hub.subscription(params.name, params.arguments);
     const id = `sub_${createHash('sha256')

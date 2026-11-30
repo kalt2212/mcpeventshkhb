@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { parseAllowedCallbackHosts } from './callback-allowlist.js';
 import { AGENT_NAME, ROLES, type Agent, type Role } from './agents.js';
 import { parseArgs as parseEventArgs } from './catalog.js';
 import type { WatchInput } from './channel.js';
@@ -21,6 +22,8 @@ export interface Config {
    */
   channel: boolean;
   protectedAccessories: string[];
+  /** Hostnames a webhook callback URL may use. Empty means none is set; with --public-host that is refused. */
+  allowedCallbackHosts: string[];
   numericSteps: Record<string, number>;
   watches: WatchInput[];
   /** File where the watches agents create are kept, so they survive a restart. */
@@ -178,6 +181,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
   let channel = true;
   let connect: string | undefined;
   const publicHosts: string[] = [];
+  const allowedCallbackHosts: string[] = parseAllowedCallbackHosts(env.HOMEBRIDGE_EVENTS_ALLOWED_CALLBACK_HOSTS);
   let allowCloudControl = false;
   let statePath: string | undefined;
   let allowPlainHttp = ['1', 'true', 'yes'].includes((env.HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP ?? '').trim().toLowerCase());
@@ -212,6 +216,12 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
         fail('--public-host must be a bare hostname such as casa.example.com (no scheme, port or path).');
       }
       publicHosts.push(h);
+    } else if (flag === '--allowed-callback-host') {
+      const h = value().trim().toLowerCase();
+      if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(h) || !h.includes('.')) {
+        fail('--allowed-callback-host must be a bare hostname such as hooks.example.com (no scheme, port or path).');
+      }
+      allowedCallbackHosts.push(h);
     } else if (flag === '--connect') {
       connect = value();
       if (!/^https?:\/\//.test(connect)) fail('--connect must be an http:// or https:// URL, e.g. http://127.0.0.1:8765/mcp.');
@@ -236,7 +246,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
     if (http) fail('--connect and --http cannot be combined: a bridge is a client of a shared server.');
     if (!channel) fail('--no-channel does not apply to --connect: the bridge exists to deliver channel messages. Use the HTTP URL directly instead.');
     if (!token) fail(`--connect needs HOMEBRIDGE_EVENTS_TOKEN: the token the shared server gave this agent.`);
-    const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [], ...(statePath ? { statePath } : {}) };
+    const config: Config = { url: '', username: '', password: '', bridge: { url: connect, token }, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [], allowedCallbackHosts: [], ...(statePath ? { statePath } : {}) };
     if (configPath) readConfigFile(configPath, readFile, config, env, false);
     return checked(config, allowPlainHttp);
   }
@@ -247,10 +257,12 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
   const username = need('HOMEBRIDGE_USERNAME');
   const password = env.HOMEBRIDGE_PASSWORD || fail(`HOMEBRIDGE_PASSWORD is not set.\n\n${USAGE}`);
 
-  const config: Config = { url, username, password, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [], ...(statePath ? { statePath } : {}) };
+  const config: Config = { url, username, password, agent: { name: agentName, role }, channel, protectedAccessories: [], numericSteps: {}, watches: [], allowedCallbackHosts: [], ...(statePath ? { statePath } : {}) };
   if (statePath && !http && !channel) fail('--state keeps watches, and --no-channel means there are none: remove one of the two.');
   if (publicHosts.length && !http) fail('--public-host only applies to the shared server; add --http.');
   if (allowCloudControl && !publicHosts.length) fail('--allow-cloud-control only applies together with --public-host.');
+  if (publicHosts.length && !allowedCallbackHosts.length) fail('--public-host enables webhook delivery, so it needs an allowlist of the hosts callbacks may reach: add --allowed-callback-host <hostname> (repeatable), or set HOMEBRIDGE_EVENTS_ALLOWED_CALLBACK_HOSTS.');
+  config.allowedCallbackHosts = allowedCallbackHosts;
   if (http) config.http = { host, port, agents: new Map(), urlTokens: new Map(), publicHosts, wake: new Map() };
   if (configPath) readConfigFile(configPath, readFile, config, env, http);
 

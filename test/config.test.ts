@@ -15,7 +15,7 @@ const messageOf = (fn: () => unknown) => {
 
 describe('loadConfig', () => {
   it('reads the environment with safe defaults', () => {
-    expect(loadConfig([], env)).toEqual({ url: 'http://127.0.0.1:8581', username: 'admin', password: 'pw', agent: { name: 'local', role: 'control' }, channel: true, protectedAccessories: [], numericSteps: {}, watches: [] });
+    expect(loadConfig([], env)).toEqual({ url: 'http://127.0.0.1:8581', username: 'admin', password: 'pw', agent: { name: 'local', role: 'control' }, channel: true, protectedAccessories: [], numericSteps: {}, watches: [], allowedCallbackHosts: [] });
   });
   it('names the missing variable', () => {
     expect(messageOf(() => loadConfig([], { ...env, HOMEBRIDGE_URL: '' }))).toMatch(/^HOMEBRIDGE_URL is not set/);
@@ -91,7 +91,7 @@ describe('loadConfig', () => {
     expect([...load({ webhookId: 'message' }).http!.agents.values()][0]).toEqual({ name: 'gpt', role: 'read' });
     expect(messageOf(() => load({ webhookId: 'uuid' }))).toMatch(/webhookId must be "message" or "event"/);
     // With a single agent and no file, a flag says the same.
-    const single = loadConfig(['--http', '--public-host', 'casa.example.com', '--webhook-id', 'event'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(40) });
+    const single = loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com', '--webhook-id', 'event'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(40) });
     expect([...single.http!.agents.values()][0]).toMatchObject({ name: 'default', webhookId: 'event' });
     expect(messageOf(() => loadConfig(['--http', '--webhook-id', 'nope'], { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(40) }))).toMatch(/--webhook-id must be "message" or "event"/);
   });
@@ -151,27 +151,27 @@ describe('loadConfig', () => {
   it('opens to the internet only when asked, and keeps cloud agents read-only unless told otherwise', () => {
     const token = { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(40) };
     expect(loadConfig(['--http'], token).http!.publicHosts).toEqual([]);
-    const open = loadConfig(['--http', '--public-host', 'Casa.Example.com'], token).http!;
+    const open = loadConfig(['--http', '--public-host', 'Casa.Example.com', '--allowed-callback-host', 'hooks.example.com'], token).http!;
     expect(open.publicHosts).toEqual(['casa.example.com']);
     expect([...open.agents.values()][0]).toEqual({ name: 'default', role: 'control' });
-    expect([...loadConfig(['--http', '--public-host', 'casa.example.com', '--allow-cloud-control'], token).http!.agents.values()][0]).toEqual({ name: 'default', role: 'control', cloudControl: true });
-    expect(messageOf(() => loadConfig(['--public-host', 'casa.example.com'], token))).toMatch(/add --http/);
+    expect([...loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com', '--allow-cloud-control'], token).http!.agents.values()][0]).toEqual({ name: 'default', role: 'control', cloudControl: true });
+    expect(messageOf(() => loadConfig(['--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com'], token))).toMatch(/add --http/);
     expect(messageOf(() => loadConfig(['--http', '--allow-cloud-control'], token))).toMatch(/together with --public-host/);
     expect(messageOf(() => loadConfig(['--http', '--public-host', 'https://casa.example.com/mcp'], token))).toMatch(/bare hostname/);
     const agents = [{ name: 'gpt', tokenEnv: 'T_GPT', urlTokenEnv: 'U_GPT', role: 'control', cloudControl: true }];
     const both = { ...env, T_GPT: 'g'.repeat(40), U_GPT: 'u'.repeat(40) };
-    const c = loadConfig(['--http', '--public-host', 'casa.example.com', '--config', 'c.json'], both, file(JSON.stringify({ agents })));
+    const c = loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com', '--config', 'c.json'], both, file(JSON.stringify({ agents })));
     expect([...c.http!.agents.values()]).toEqual([{ name: 'gpt', role: 'control', cloudControl: true }]);
     expect([...c.http!.urlTokens.entries()]).toEqual([['u'.repeat(40), { name: 'gpt', role: 'control', cloudControl: true }]]);
-    const sameSecret = () => loadConfig(['--http', '--public-host', 'casa.example.com', '--config', 'c.json'], { ...both, U_GPT: 'g'.repeat(40) }, file(JSON.stringify({ agents })));
+    const sameSecret = () => loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com', '--config', 'c.json'], { ...both, U_GPT: 'g'.repeat(40) }, file(JSON.stringify({ agents })));
     expect(messageOf(sameSecret)).toMatch(/different secret from every bearer token/);
-    const shortUrl = () => loadConfig(['--http', '--public-host', 'casa.example.com', '--config', 'c.json'], { ...both, U_GPT: 'short' }, file(JSON.stringify({ agents })));
+    const shortUrl = () => loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com', '--config', 'c.json'], { ...both, U_GPT: 'short' }, file(JSON.stringify({ agents })));
     expect(messageOf(shortUrl)).toMatch(/at least 32 characters/);
     const single = { ...token, HOMEBRIDGE_EVENTS_URL_TOKEN: 'z'.repeat(40) };
-    expect([...loadConfig(['--http', '--public-host', 'casa.example.com'], single).http!.urlTokens.keys()]).toEqual(['z'.repeat(40)]);
-    expect(messageOf(() => loadConfig(['--http', '--public-host', 'casa.example.com'], { ...token, HOMEBRIDGE_EVENTS_URL_TOKEN: 'x'.repeat(40) }))).toMatch(/different secret/);
+    expect([...loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com'], single).http!.urlTokens.keys()]).toEqual(['z'.repeat(40)]);
+    expect(messageOf(() => loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com'], { ...token, HOMEBRIDGE_EVENTS_URL_TOKEN: 'x'.repeat(40) }))).toMatch(/different secret/);
     expect(messageOf(() => loadConfig(['--http'], single))).toMatch(/only applies together with --public-host/);
-    const ignored = () => loadConfig(['--http', '--public-host', 'casa.example.com', '--config', 'c.json'], { ...both, HOMEBRIDGE_EVENTS_URL_TOKEN: 'z'.repeat(40) }, file(JSON.stringify({ agents })));
+    const ignored = () => loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'hooks.example.com', '--config', 'c.json'], { ...both, HOMEBRIDGE_EVENTS_URL_TOKEN: 'z'.repeat(40) }, file(JSON.stringify({ agents })));
     expect(messageOf(ignored)).toMatch(/HOMEBRIDGE_EVENTS_URL_TOKEN is for the single default agent/);
   });
   it('reads how to wake each agent, with secrets taken from the environment', () => {
@@ -229,5 +229,25 @@ describe('loadConfig', () => {
     expect(messageOf(() => loadConfig(['--connect', 'localhost:8765'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(20) }))).toMatch(/must be an http/);
     expect(messageOf(() => loadConfig(['--connect', 'http://x/mcp', '--http'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(20) }))).toMatch(/cannot be combined/);
     expect(messageOf(() => loadConfig(['--connect', 'http://x/mcp', '--no-channel'], { HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(20) }))).toMatch(/--no-channel does not apply to --connect/);
+  });
+});
+
+describe('callback host allowlist (Finding 3)', () => {
+  const hosts = { ...env, HOMEBRIDGE_EVENTS_TOKEN: 'x'.repeat(24) };
+  it('refuses --public-host without an allowlist (fail-closed)', () => {
+    expect(messageOf(() => loadConfig(['--http', '--public-host', 'casa.example.com'], hosts))).toMatch(/needs an allowlist/);
+  });
+  it('treats a blank environment allowlist as no allowlist', () => {
+    expect(messageOf(() => loadConfig(['--http', '--public-host', 'casa.example.com'], { ...hosts, HOMEBRIDGE_EVENTS_ALLOWED_CALLBACK_HOSTS: ' , ' }))).toMatch(/needs an allowlist/);
+  });
+  it('reads the allowlist from the flag and from the environment, lowercased', () => {
+    expect(loadConfig(['--http', '--public-host', 'casa.example.com', '--allowed-callback-host', 'Hooks.Example.com'], hosts).allowedCallbackHosts).toEqual(['hooks.example.com']);
+    expect(loadConfig(['--http', '--public-host', 'casa.example.com'], { ...hosts, HOMEBRIDGE_EVENTS_ALLOWED_CALLBACK_HOSTS: 'a.example.com, B.example.com' }).allowedCallbackHosts).toEqual(['a.example.com', 'b.example.com']);
+  });
+  it('rejects a malformed --allowed-callback-host', () => {
+    expect(messageOf(() => loadConfig(['--http', '--allowed-callback-host', 'https://x.example.com'], hosts))).toMatch(/--allowed-callback-host must be a bare hostname/);
+  });
+  it('needs no allowlist without --public-host', () => {
+    expect(loadConfig(['--http'], hosts).allowedCallbackHosts).toEqual([]);
   });
 });

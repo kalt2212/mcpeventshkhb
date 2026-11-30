@@ -171,7 +171,7 @@ async function main(): Promise<void> {
       configWatches(channel, w.watches, (retry) => source.on('status', (s) => s.connected && retry()));
       restoreWatches(channel, name, () => source.connected, (retry) => source.on('status', retry));
     }
-    const webhooks = publicHosts.length ? new WebhookManager(hub, { post: createSafePost(), log }) : undefined;
+    const webhooks = publicHosts.length ? new WebhookManager(hub, { post: createSafePost(), log, allowedCallbackHosts: config.allowedCallbackHosts }) : undefined;
     const { port } = await startHttpServer(hub, { host, port: config.http.port, agents, version: version(), log, publicHosts, urlTokens, channels, ...(webhooks ? { webhooks } : {}) });
     for (const [name, w] of wake) log(`agent "${name}" is woken through ${w.target.type} at ${new URL(w.target.url).origin}`);
     log(`serving MCP over HTTP at http://${host}:${port}/mcp to ${agents.size} agent(s): ${[...agents.values()].map((a) => `${a.name} (${a.role})`).join(', ')}`);
