@@ -1,0 +1,71 @@
+{
+  "pluginAlias": "HomebridgeEventsMCP",
+  "pluginType": "platform",
+  "singular": true,
+  "headerDisplay": "Connects homebridge-events-mcp to your Homebridge so AI agents are woken when something happens at home. Leave the advanced settings alone unless you know you need them.",
+  "footerDisplay": "Full documentation: https://github.com/kalt2212/mcpeventshkhb",
+  "schema": {
+    "type": "object",
+    "required": ["url", "username", "password"],
+    "properties": {
+      "url": {
+        "title": "Homebridge URL",
+        "description": "The address of this Homebridge web UI, for example http://127.0.0.1:8581.",
+        "type": "string",
+        "pattern": "^https?://",
+        "default": "http://127.0.0.1:8581"
+      },
+      "username": {
+        "title": "Homebridge UI username",
+        "type": "string"
+      },
+      "password": {
+        "title": "Homebridge UI password",
+        "description": "Stored in config.json. Use a dedicated Homebridge UI user.",
+        "type": "string"
+      },
+      "debounceMs": {
+        "title": "Debounce window (ms)",
+        "description": "Drops an identical repeat of a change within this many milliseconds. 0 turns the debounce off.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 2000
+      },
+      "dbPath": {
+        "title": "Event history database",
+        "description": "SQLite file that keeps event history across restarts, so an agent can ask when a door last opened. Leave empty for no history.",
+        "type": "string"
+      },
+      "statePath": {
+        "title": "Watch state file",
+        "description": "File where watches agents create are kept, so they survive a restart. Leave empty to keep them only while Homebridge runs.",
+        "type": "string"
+      },
+      "protected": {
+        "title": "Protected accessories",
+        "description": "Accessory names or ids to treat like locks: agents may not operate them without the security role.",
+        "type": "array",
+        "items": { "type": "string" },
+        "default": []
+      },
+      "numericSteps": {
+        "title": "Numeric steps",
+        "description": "Step size per characteristic name, for example Brightness: 10. Each value must be greater than 0.",
+        "type": "object",
+        "additionalProperties": { "type": "number", "exclusiveMinimum": 0 },
+        "default": {}
+      },
+      "logLevel": {
+        "title": "Log level",
+        "type": "string",
+        "enum": ["error", "warn", "info", "debug"],
+        "default": "info"
+      }
+    }
+  },
+  "layout": [
+    { "type": "fieldset", "title": "Homebridge connection", "items": ["url", "username", "password"] },
+    { "type": "fieldset", "title": "Events and history", "description": "How often repeats are dropped and where history is kept.", "items": ["debounceMs", "dbPath", "statePath"] },
+    { "type": "fieldset", "title": "Safety and tuning", "items": ["protected", "numericSteps", "logLevel"] }
+  ]
+}
