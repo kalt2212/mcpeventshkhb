@@ -141,3 +141,24 @@ describe('isPriority', () => {
     expect(isPriority(make('accessory.changed'))).toBe(false);
   });
 });
+
+describe('EventEngine debounce window', () => {
+  it('lets an identical repeat through when debounceMs is 0 (disabled)', () => {
+    const engine = new EventEngine({ debounceMs: 0 });
+    expect(engine.process(change(door, 'ContactSensorState', 0, 1, 0))).toHaveLength(2);
+    expect(engine.process(change(door, 'ContactSensorState', 0, 1, 1))).toHaveLength(2);
+  });
+
+  it('honours a custom debounceMs window', () => {
+    const engine = new EventEngine({ debounceMs: 500 });
+    expect(engine.process(change(door, 'ContactSensorState', 0, 1, 0))).toHaveLength(2);
+    expect(engine.process(change(door, 'ContactSensorState', 0, 1, 400))).toEqual([]);
+    expect(engine.process(change(door, 'ContactSensorState', 0, 1, 600))).toHaveLength(2);
+  });
+
+  it('debounces per accessory and characteristic, not globally', () => {
+    const engine = new EventEngine();
+    expect(engine.process(change(door, 'ContactSensorState', 0, 1, 0))).toHaveLength(2);
+    expect(engine.process(change(lock, 'LockCurrentState', 1, 0, 100))).toHaveLength(2);
+  });
+});

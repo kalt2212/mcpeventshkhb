@@ -28,6 +28,8 @@ export interface Config {
   watches: WatchInput[];
   /** File where the watches agents create are kept, so they survive a restart. */
   statePath?: string;
+  /** Window in ms in which an identical repeat of a change is dropped. 0 turns the debounce off. Unset keeps the engine default. */
+  debounceMs?: number;
 }
 
 /** How to wake one agent of the shared server, and the watches it always has. */
@@ -62,6 +64,8 @@ Options:
   --config <file>            JSON file with "watches", "protected", "numericSteps" and "agents"
   --env-file <file>          read KEY=VALUE settings from a file, for hosts that cannot set
                              environment variables for the server they launch
+  --debounce-ms <n>          drop an identical repeat of a change within this many ms (0 turns it off;
+                             default 2000). Also: HOMEBRIDGE_EVENTS_DEBOUNCE_MS
   --state <file>             keep the watches agents create in this file, so they survive
                              a restart (without it they last while the server runs)
   --allow-plain-http         accept that a password or token travels unencrypted to another
@@ -146,6 +150,14 @@ export function cleartextWarnings(config: Config): string[] {
   return exposures(config).map((e) => `${e.what[0]!.toUpperCase()}${e.what.slice(1)} travels unencrypted to ${e.where}, as you allowed. Never do this across the internet.`);
 }
 
+/** Parses a debounce window in milliseconds. Undefined when unset. */
+function parseDebounce(raw: string | undefined, name: string): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const n = Number(raw);
+  if (!/^\d+(\.\d+)?$/.test(raw.trim()) || !Number.isFinite(n)) fail(`${name} must be a number of milliseconds, 0 or more.`);
+  return n;
+}
+
 function fail(message: string): never {
   throw new ConfigError(message);
 }
@@ -186,6 +198,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
   let statePath: string | undefined;
   let allowPlainHttp = ['1', 'true', 'yes'].includes((env.HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP ?? '').trim().toLowerCase());
   let webhookIdEvent = false;
+  let debounceMs: number | undefined = parseDebounce(env.HOMEBRIDGE_EVENTS_DEBOUNCE_MS, 'HOMEBRIDGE_EVENTS_DEBOUNCE_MS');
 
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
@@ -193,6 +206,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
     if (flag === '--config') configPath = value();
     else if (flag === '--env-file') value();
     else if (flag === '--state') statePath = value();
+    else if (flag === '--debounce-ms') debounceMs = parseDebounce(value(), '--debounce-ms');
     else if (flag === '--allow-plain-http') allowPlainHttp = true;
     else if (flag === '--webhook-id') {
       const v = value();
@@ -263,6 +277,7 @@ export function loadConfig(argv: string[], processEnv: NodeJS.ProcessEnv, readFi
   if (allowCloudControl && !publicHosts.length) fail('--allow-cloud-control only applies together with --public-host.');
   if (publicHosts.length && !allowedCallbackHosts.length) fail('--public-host enables webhook delivery, so it needs an allowlist of the hosts callbacks may reach: add --allowed-callback-host <hostname> (repeatable), or set HOMEBRIDGE_EVENTS_ALLOWED_CALLBACK_HOSTS.');
   config.allowedCallbackHosts = allowedCallbackHosts;
+  if (debounceMs !== undefined) config.debounceMs = debounceMs;
   if (http) config.http = { host, port, agents: new Map(), urlTokens: new Map(), publicHosts, wake: new Map() };
   if (configPath) readConfigFile(configPath, readFile, config, env, http);
 

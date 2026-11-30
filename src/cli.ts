@@ -136,7 +136,7 @@ async function main(): Promise<void> {
   const source = new HomebridgeSource({ url: config.url, username: config.username, password: config.password, log });
   const hub = new Hub({
     source,
-    engine: new EventEngine({ numericSteps: config.numericSteps }),
+    engine: new EventEngine({ numericSteps: config.numericSteps, ...(config.debounceMs !== undefined ? { debounceMs: config.debounceMs } : {}) }),
     protectedAccessories: config.protectedAccessories,
     logger: log,
   });

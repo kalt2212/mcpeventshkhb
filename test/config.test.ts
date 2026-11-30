@@ -251,3 +251,23 @@ describe('callback host allowlist (Finding 3)', () => {
     expect(loadConfig(['--http'], hosts).allowedCallbackHosts).toEqual([]);
   });
 });
+
+describe('debounce configuration', () => {
+  it('reads --debounce-ms', () => {
+    expect(loadConfig(['--debounce-ms', '750'], env).debounceMs).toBe(750);
+  });
+  it('reads HOMEBRIDGE_EVENTS_DEBOUNCE_MS', () => {
+    expect(loadConfig([], { ...env, HOMEBRIDGE_EVENTS_DEBOUNCE_MS: '0' }).debounceMs).toBe(0);
+  });
+  it('lets the flag override the environment', () => {
+    expect(loadConfig(['--debounce-ms', '300'], { ...env, HOMEBRIDGE_EVENTS_DEBOUNCE_MS: '900' }).debounceMs).toBe(300);
+  });
+  it('leaves debounceMs unset when neither is given, so the engine default applies', () => {
+    expect(loadConfig([], env).debounceMs).toBeUndefined();
+  });
+  it('rejects a negative or non-numeric value', () => {
+    expect(() => loadConfig(['--debounce-ms', '-1'], env)).toThrow(/--debounce-ms must be/);
+    expect(() => loadConfig(['--debounce-ms', 'soon'], env)).toThrow(/--debounce-ms must be/);
+    expect(() => loadConfig([], { ...env, HOMEBRIDGE_EVENTS_DEBOUNCE_MS: 'x' })).toThrow(/HOMEBRIDGE_EVENTS_DEBOUNCE_MS must be/);
+  });
+});
