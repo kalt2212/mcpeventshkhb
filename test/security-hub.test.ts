@@ -118,3 +118,19 @@ describe('characteristic values are scalars only (finding 13)', () => {
     expect(err.code).toBe(ERR.InvalidParams);
   });
 });
+
+describe('integer characteristics reject fractional values (fail closed)', () => {
+  it.each([50.5, NaN, Infinity])('rejects %s for an int characteristic', async (value) => {
+    const dimmer = fakeAccessory('Dimmer', 'Lightbulb', 'Brightness', 50, { format: 'int', canWrite: true, min: 0, max: 100 });
+    const { hub } = withDevices([dimmer]);
+    const err = await failure(setAccessory(hub, control, { accessory: 'Dimmer', characteristic: 'Brightness', value }));
+    expect(err.code).toBe(ERR.InvalidParams);
+  });
+
+  it('still accepts a whole number for an int characteristic', async () => {
+    const dimmer = fakeAccessory('Dimmer', 'Lightbulb', 'Brightness', 50, { format: 'int', canWrite: true, min: 0, max: 100 });
+    const { hub, created } = withDevices([dimmer]);
+    await setAccessory(hub, control, { accessory: 'Dimmer', characteristic: 'Brightness', value: 70 });
+    expect(created[0]?.values.Brightness).toBe(70);
+  });
+});

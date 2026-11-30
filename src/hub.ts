@@ -230,6 +230,7 @@ export class Hub {
       else throw new EventsError(ERR.InvalidParams, `${target.type} takes true or false.`);
     } else if (['float', 'int', 'uint8', 'uint16', 'uint32', 'uint64'].includes(target.format)) {
       if (typeof value !== 'number' || !Number.isFinite(value)) throw new EventsError(ERR.InvalidParams, `${target.type} takes a number.`);
+      if (target.format !== 'float' && !Number.isInteger(value)) throw new EventsError(ERR.InvalidParams, `${target.type} takes a whole number.`);
       const { minValue: min, maxValue: max } = target;
       if ((min !== undefined && value < min) || (max !== undefined && value > max)) {
         throw new EventsError(ERR.InvalidParams, `${target.type} must be between ${min ?? '-∞'} and ${max ?? '∞'}.`);
