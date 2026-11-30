@@ -154,6 +154,35 @@ live in the `/data` volume. Set `TZ` to your time zone, because time windows
 (`during`) use the container clock. If your agent's gateway listens on the host's
 `127.0.0.1`, the container needs `network_mode: host`.
 
+The container serves on `0.0.0.0` inside its own network so that the published
+port (`-p 127.0.0.1:8765:8765`) can reach it. Because that is not a loopback
+address, the server refuses to start unless plain HTTP is explicitly allowed. The
+image runs with `--env-file /data/server.env`, so put this line in that file (in
+the `/data` volume, next to the configuration):
+
+```bash
+HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1
+```
+
+`/data/server.env` is the file that holds `HOMEBRIDGE_URL`, `HOMEBRIDGE_USERNAME`,
+`HOMEBRIDGE_PASSWORD` and the agent tokens. `init --dir /data` writes it. Keep
+its permissions tight, because it holds those secrets. Only the published port on
+`127.0.0.1` should be reachable from the host; do not publish it on a public
+interface unless you put TLS in front of it.
+
+To pass the file explicitly with another command, use the same flag the image
+uses:
+
+```bash
+docker run --rm -v homebridge-events:/data homebridge-events-mcp \
+  doctor --http --env-file /data/server.env --config /data/agents.json --state /data/state.json
+```
+
+`--env-file` reads `KEY=VALUE` settings from a file for hosts that cannot set
+environment variables for the process they launch. Variables set in the real
+environment (for example with `-e`) override the file, so a value passed with
+`docker run -e` wins over the same name in `server.env`.
+
 ## How an agent uses it
 
 | Tool | What it does |
@@ -223,7 +252,9 @@ lock, garage or alarm events always get through.
   server that is not this machine is refused until you add `--allow-plain-http`
   (or `HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1`, which `init` writes for you when
   you give it such an address). Normal on a home network, never across the
-  internet.
+  internet. The shared server itself is refused on any address other than
+  loopback for the same reason, so binding it to `0.0.0.0` also needs that
+  permission.
 - Everything stays on your network by default. Opening it to cloud agents is a
   separate option, read-only unless you say otherwise per agent.
 - Names and values from the home are sanitised and always delivered as data
@@ -277,6 +308,10 @@ server, cloud mode, MCP Events details, every limit) is in the
   guide).
 - **Watches disappear after a restart.** Make sure you pass `--state` with a path
   that the server can write.
+- **The server says it refuses to start because of `--host`.** You bound the
+  shared server to an address other than loopback over plain HTTP. In Docker this
+  is expected: set `HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1` in `/data/server.env`, as
+  described in the Docker section.
 
 ## Status
 

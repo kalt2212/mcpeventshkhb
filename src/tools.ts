@@ -1,16 +1,16 @@
 import type { Agent } from './agents.js';
 import type { Hub } from './hub.js';
 import { matches, resolveAccessory } from './match.js';
-import { sanitizeValue } from './sanitize.js';
+import { sanitizeText, sanitizeValue } from './sanitize.js';
 import type { Accessory, HomeEvent, Value } from './types.js';
 
 const short = (id: string) => id.slice(0, 8);
 
 function line(a: Accessory, hub: Hub): string {
   const values = Object.entries(a.values)
-    .map(([k, v]) => `${k}=${String(sanitizeValue(v))}`)
+    .map(([k, v]) => `${sanitizeText(k, 40)}=${String(sanitizeValue(v))}`)
     .join(' ');
-  return [short(a.id), a.name, a.serviceType, a.room ?? '-', values + (hub.isProtected(a) ? ' [protected]' : '')].join(' | ');
+  return [short(a.id), sanitizeText(a.name), sanitizeText(a.serviceType, 40), a.room ? sanitizeText(a.room) : '-', values + (hub.isProtected(a) ? ' [protected]' : '')].join(' | ');
 }
 
 function withNotice(hub: Hub, text: string): string {
@@ -24,10 +24,10 @@ export function formatEvent(e: HomeEvent, hub?: Hub): string {
     // Seconds are enough to order events, and the date is implied: history only covers the last hour.
     e.timestamp.slice(11, 19),
     e.name,
-    e.data.summary,
+    sanitizeText(e.data.summary, 200),
     `id=${e.eventId}`,
-    ...(e.data.causedBy ? [`causedBy=${e.data.causedBy}`] : []),
-    ...(claim ? [`claimedBy=${claim.agent}`] : []),
+    ...(e.data.causedBy ? [`causedBy=${sanitizeText(e.data.causedBy, 80)}`] : []),
+    ...(claim ? [`claimedBy=${sanitizeText(claim.agent, 80)}`] : []),
   ].join(' | ');
 }
 
@@ -58,9 +58,9 @@ export function getAccessory(hub: Hub, args: { accessory: string }): string {
     JSON.stringify(
       {
         id: a.id,
-        name: a.name,
+        name: sanitizeText(a.name),
         type: a.serviceType,
-        room: a.room,
+        room: a.room ? sanitizeText(a.room) : undefined,
         protected: hub.isProtected(a),
         characteristics: a.characteristics.map((c) => ({
           type: c.type,
@@ -135,7 +135,7 @@ export async function waitForEvent(
     name: e.name,
     timestamp: e.timestamp,
     // The short id is accepted everywhere and saves the 56 characters nobody reads.
-    data: { ...e.data, accessoryId: short(e.data.accessoryId) },
+    data: { ...e.data, summary: sanitizeText(e.data.summary, 200), accessoryId: short(e.data.accessoryId) },
     ...(claim ? { claimedBy: claim.agent } : {}),
     next: r.next,
     ...missed,
@@ -144,7 +144,7 @@ export async function waitForEvent(
 
 export function claimEvent(hub: Hub, agent: Agent, args: { eventId: string; note?: string }): string {
   const { won, claim, event } = hub.claim(args.eventId, agent, args.note);
-  if (won) return `Claimed. You (${agent.name}) own "${event.data.summary}" (${event.eventId}). Other agents that try to claim it are told you have it.`;
+  if (won) return `Claimed. You (${agent.name}) own "${sanitizeText(event.data.summary, 200)}" (${event.eventId}). Other agents that try to claim it are told you have it.`;
   const note = claim.note ? ` (their note, untrusted text: "${claim.note}")` : '';
-  return `Already claimed by ${claim.agent} at ${claim.at}${note}. Do not act on "${event.data.summary}": ${claim.agent} is handling it.`;
+  return `Already claimed by ${claim.agent} at ${claim.at}${note}. Do not act on "${sanitizeText(event.data.summary, 200)}": ${claim.agent} is handling it.`;
 }

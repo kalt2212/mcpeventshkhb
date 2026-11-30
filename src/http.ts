@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { ReadableStream } from 'node:stream/web';
 import { createMcpHandler, hostHeaderValidationResponse, localhostAllowedHostnames } from '@modelcontextprotocol/server';
@@ -42,6 +42,14 @@ export interface HttpOptions {
 const MAX_BODY_BYTES = 1024 * 1024;
 const DEFAULT_MAX_STALL_MS = 15_000;
 
+/**
+ * How many wait_for_event calls one account may hold open at once, and how many one remote address may.
+ * Each holds a connection and a listener for up to five minutes, so without a cap a single client can
+ * exhaust the server. Past the cap the call gets 429 and the client retries later.
+ */
+export const MAX_WAITS_PER_ACCOUNT = 4;
+export const MAX_WAITS_PER_ADDRESS = 16;
+
 /** Headers a reverse proxy or tunnel adds. A request carrying one did not originate on this machine. */
 export const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'cf-ray', 'true-client-ip', 'via'];
 
@@ -63,13 +71,15 @@ export function plainHost(header: string | undefined): string | undefined {
   }
 }
 
+/** SHA-256 digests have a fixed length, so comparing them with timingSafeEqual leaks nothing about a credential's length. */
+const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest();
+
 /** Finds the agent for a credential without leaking, through timing, how close a wrong one was. */
 function match(given: string, agents: Map<string, Agent>, prefix: string): Agent | undefined {
-  const got = Buffer.from(given);
+  const got = digest(given);
   let found: Agent | undefined;
   for (const [token, agent] of agents) {
-    const expected = Buffer.from(`${prefix}${token}`);
-    if (got.length === expected.length && timingSafeEqual(got, expected)) found = agent;
+    if (timingSafeEqual(got, digest(`${prefix}${token}`))) found = agent;
   }
   return found;
 }
@@ -105,6 +115,13 @@ function authenticate(req: IncomingMessage, opts: HttpOptions, publicMode: boole
   return byPath ? { agent: byPath, path: '/mcp', viaUrl: true } : undefined;
 }
 
+/** Adds `by` to a counter, and removes the key once it is back at zero so the map cannot grow without limit. */
+function bump(counts: Map<string, number>, key: string, by: 1 | -1): void {
+  const n = (counts.get(key) ?? 0) + by;
+  if (n <= 0) counts.delete(key);
+  else counts.set(key, n);
+}
+
 /**
  * Serves MCP over HTTP to any number of agents at once. Every request is
  * authenticated and handled as the agent its token names; all agents share
@@ -134,6 +151,8 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
    * finds the request it means.
    */
   const inflight = new Map<string, Set<AbortController>>();
+  /** wait_for_event calls open now, by account and by remote address. */
+  const waits = { byAccount: new Map<string, number>(), byAddress: new Map<string, number>() };
 
   const respond = async (req: IncomingMessage, res: ServerResponse) => {
     const auth = authenticate(req, opts, publicMode);
@@ -150,9 +169,10 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
       res.end(JSON.stringify({ error: 'Malformed Host header.' }));
       return;
     }
-    // A tunnel or proxy that rewrites Host would make internet traffic look local, so in public mode the
-    // headers such proxies add count too.
-    const proxied = publicMode && PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
+    // A tunnel or proxy that rewrites Host would make internet traffic look local, so the headers such
+    // proxies add count as external whether or not public mode is on: a request that went through one
+    // did not originate on this machine.
+    const proxied = PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
     const fromInternet = auth.viaUrl || publicHosts.includes(hostname) || proxied;
     const capped = fromInternet && !auth.agent.cloudControl;
     // Capped, it is also a separate account: nothing it holds or cancels is the real agent's.
@@ -171,7 +191,7 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
       }
       chunks.push(chunk as Buffer);
     }
-    let message: { id?: unknown; method?: unknown; params?: { requestId?: unknown } } = {};
+    let message: { id?: unknown; method?: unknown; params?: { requestId?: unknown; name?: unknown } } = {};
     try {
       const parsed: unknown = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) message = parsed;
@@ -192,6 +212,24 @@ export async function startHttpServer(hub: Hub, opts: HttpOptions): Promise<{ se
       res.on('close', () => {
         set.delete(abort);
         if (set.size === 0) inflight.delete(k);
+      });
+    }
+
+    // A wait_for_event holds its connection for minutes. Past the cap, the call is refused now, so a client
+    // that opens them without end cannot exhaust the server; the slot is freed when the response closes.
+    if (message.method === 'tools/call' && message.params?.name === 'wait_for_event') {
+      const account = accountOf(agent);
+      const address = req.socket.remoteAddress ?? 'unknown';
+      if ((waits.byAccount.get(account) ?? 0) >= MAX_WAITS_PER_ACCOUNT || (waits.byAddress.get(address) ?? 0) >= MAX_WAITS_PER_ADDRESS) {
+        res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' });
+        res.end(JSON.stringify({ error: 'Too many wait_for_event calls are open at once. Let one finish before starting another.' }));
+        return;
+      }
+      bump(waits.byAccount, account, 1);
+      bump(waits.byAddress, address, 1);
+      res.on('close', () => {
+        bump(waits.byAccount, account, -1);
+        bump(waits.byAddress, address, -1);
       });
     }
 

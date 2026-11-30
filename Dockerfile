@@ -10,7 +10,11 @@
 # host mounted there instead must be writable by uid 1000.
 #
 # See examples/docker-compose.yml for the same thing as a compose service.
-ARG NODE_IMAGE=node:22-alpine
+#
+# The base image is pinned to a digest so that a re-tagged node:22-alpine cannot change what is built.
+# The digest is the one Docker Hub lists for node:22-alpine (multi-architecture index, last pushed 2026-11-11).
+# To update: look up the new digest for node:22-alpine and change it here.
+ARG NODE_IMAGE=node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /src

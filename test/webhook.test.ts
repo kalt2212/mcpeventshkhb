@@ -552,3 +552,23 @@ describe('WebhookManager', () => {
     expect(hub.held.size).toBe(0);
   });
 });
+
+describe('WebhookManager callback host allowlist (Finding 3)', () => {
+  const make = (allowedCallbackHosts?: string[]) => {
+    const hub = new Hub({ source: new FakeSource(), log: new EventLog({ bootId: 'boot' }) });
+    return new WebhookManager(hub, {
+      post: async (_u, _h, raw) => { const b = JSON.parse(raw); return { status: 200, body: b.type === 'verification' ? JSON.stringify({ challenge: b.challenge }) : '' }; },
+      ...(allowedCallbackHosts ? { allowedCallbackHosts } : {}),
+    });
+  };
+  const sub = (m: WebhookManager, url: string) => m.subscribe(alice, { name: 'sensor.triggered', delivery: { mode: 'webhook', url, secret: SECRET }, cursor: null });
+  it('subscribes when the callback host is on the allowlist', async () => {
+    await expect(sub(make(['receiver.example.com']), URL_OK)).resolves.toMatchObject({ resultType: 'complete' });
+  });
+  it('refuses a callback host that is not on the allowlist', async () => {
+    await expect(sub(make(['hooks.example.com']), URL_OK)).rejects.toMatchObject({ code: ERR.InvalidParams });
+  });
+  it('keeps the existing behaviour when no allowlist is configured', async () => {
+    await expect(sub(make(), URL_OK)).resolves.toMatchObject({ resultType: 'complete' });
+  });
+});
