@@ -2,6 +2,8 @@
 
 [![kalt2212/mcpeventshkhb MCP server](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb/badges/score.svg)](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb)
 
+[![CI](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml/badge.svg)](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml) ![tests](https://img.shields.io/badge/tests-429%20passing-brightgreen) [![npm](https://img.shields.io/npm/v/homebridge-events-mcp)](https://www.npmjs.com/package/homebridge-events-mcp) ![homebridge-plugin](https://img.shields.io/badge/homebridge-plugin-493a6a) ![node](https://img.shields.io/badge/node-%3E%3D22-339933) ![license](https://img.shields.io/badge/license-MIT-blue) ![tokens](https://img.shields.io/badge/tokens%20while%20idle-0-brightgreen)
+
 <p align="center">
   <img src="assets/demo.svg" alt="Terminal demo: the doctor command passes, the server starts, and a door event wakes the agent" width="860">
 </p>
@@ -11,6 +13,15 @@
 agent that was doing nothing, at no token cost, until that moment.
 
 > Full guide in Spanish: [README.es.md](README.es.md). This English README covers the same core setup, the architecture, and the commands you need.
+
+
+## Highlights
+
+- **0 tokens while idle.** A sleeping agent, a blocked `wait_for_event` and an MCP Events subscription use no model turns. One wake-up is about 45 tokens.
+- **Natural language watches.** Say it once, for example "tell me if the garage stays open for 10 minutes". Watches survive a restart of the server.
+- **SQLite event history.** Events are kept in a SQLite file (`dbPath`), so an agent can answer when a door last opened. It uses `node:sqlite`, so there is no native build step.
+- **Bidirectional control.** The agent watches the home and can act on it, for example turning a light on through `set_accessory`.
+- **Role-based safety.** Each agent has its own token and role (`read`, `control`, `security`). Locks, garage doors and alarms need the `security` role.
 
 ## How it works
 
@@ -83,7 +94,52 @@ device that has a Homebridge plugin.
 This does not work with HomeKit alone, without Homebridge. An accessory paired
 with Apple Home does not accept a second controller.
 
-## Quickstart (about 60 seconds)
+
+## Quickstart in 3 steps
+
+### 1. Install the Homebridge plugin (Config UI X)
+
+Open the Homebridge web interface, go to Plugins, search for homebridge-events-mcp and click Install. The plugin runs inside Homebridge as a platform, so there is no separate process to start.
+
+### 2. Connect Claude Code over MCP
+
+Install the command line tool on the same machine (Node.js 22 or newer): `npm install -g homebridge-events-mcp`. Then add this to the `.mcp.json` of your project and adjust the paths:
+
+```json
+{
+  "mcpServers": {
+    "homebridge-events": {
+      "command": "homebridge-events-mcp",
+      "args": ["--config", "/path/to/watches.json", "--state", "/path/to/state.json"],
+      "env": {
+        "HOMEBRIDGE_URL": "http://127.0.0.1:8581",
+        "HOMEBRIDGE_USERNAME": "admin",
+        "HOMEBRIDGE_PASSWORD": "YOUR_PASSWORD"
+      }
+    }
+  }
+}
+```
+
+To have events pushed into the session, load it as a channel: `claude --dangerously-load-development-channels server:homebridge-events`. Without the channel, tools such as `wait_for_event` still work, but no events are pushed.
+
+### 3. Configure the Homebridge platform
+
+In the plugin settings (or in `config.json` under platforms), add this block. Use a dedicated Homebridge web interface user:
+
+```json
+{
+  "platform": "HomebridgeEventsMCP",
+  "name": "Events MCP",
+  "url": "http://127.0.0.1:8581",
+  "username": "admin",
+  "password": "YOUR_PASSWORD"
+}
+```
+
+Restart Homebridge. The platform starts with it. The full setup for each agent is in the sections below.
+
+## Command line setup (detailed)
 
 **One command to install:** `npm install -g homebridge-events-mcp` (Node.js 22+). To check the CLI without installing, run `npx homebridge-events-mcp --help`.
 
@@ -334,7 +390,7 @@ Version 0.1, experimental. It builds on two things that can still change: MCP
 Events (SEP-3415, beta) and Claude Code channels (research preview).
 
 Tested end to end against a real Homebridge 2.5 with simulated accessories:
-349 unit tests and 39 integration tests, including a Homebridge restart, three
+429 unit tests across 29 test files and 39 integration tests, including a Homebridge restart, three
 agents with different roles, the packed package installed without development
 dependencies, and the path a new user follows (init, doctor, a watch, a server
 restart, the watch still waking the agent).
