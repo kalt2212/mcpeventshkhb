@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+import type { DatabaseSync } from 'node:sqlite';
 import type { HomeEvent } from './types.js';
 
 /** One stored change. The value is kept as text, whatever type it had. */
@@ -28,7 +29,9 @@ export class EventHistory {
   private readonly db: DatabaseSync;
 
   constructor(path: string) {
-    this.db = new DatabaseSync(path);
+    // node:sqlite is loaded here, not at import time: it prints an ExperimentalWarning on load, and runs without --db-path should stay silent.
+    const { DatabaseSync: Database } = createRequire(import.meta.url)('node:sqlite') as { DatabaseSync: typeof DatabaseSync };
+    this.db = new Database(path);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

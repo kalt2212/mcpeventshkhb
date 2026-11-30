@@ -2,7 +2,7 @@ import { Attribution, Claims, type Agent, type Claim } from './agents.js';
 import { ERR, EventsError, parseArgs, type Subscription } from './catalog.js';
 import { EventEngine } from './engine.js';
 import { HeldWatches } from './held.js';
-import { EventHistory } from './history.js';
+import type { EventHistory } from './history.js';
 import { EventLog } from './log.js';
 import { matches, refMatches, resolveAccessory } from './match.js';
 import { sanitizeText } from './sanitize.js';
