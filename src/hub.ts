@@ -2,6 +2,7 @@ import { Attribution, Claims, type Agent, type Claim } from './agents.js';
 import { ERR, EventsError, parseArgs, type Subscription } from './catalog.js';
 import { EventEngine } from './engine.js';
 import { HeldWatches } from './held.js';
+import { EventHistory } from './history.js';
 import { EventLog } from './log.js';
 import { matches, refMatches, resolveAccessory } from './match.js';
 import { sanitizeText } from './sanitize.js';
@@ -44,6 +45,8 @@ export interface HubOptions {
   protectedAccessories?: string[];
   logger?: (message: string) => void;
   now?: () => number;
+  /** Durable history of every event; without it events live only in memory. */
+  history?: EventHistory;
 }
 
 /** How long a held-state watch made by wait_for_event outlives the wait, so the next wait continues it. */
@@ -62,6 +65,7 @@ export class Hub {
   readonly log: EventLog;
   readonly held: HeldWatches;
   readonly claims: Claims;
+  readonly history?: EventHistory;
   private readonly attribution: Attribution;
   private readonly engine: EventEngine;
   private readonly protectedRefs: string[];
@@ -78,6 +82,14 @@ export class Hub {
     this.logger = opts.logger ?? (() => {});
     this.now = opts.now ?? Date.now;
     this.claims = new Claims(this.now);
+    this.history = opts.history;
+    this.log.onAppend((e) => {
+      try {
+        this.history?.recordEvent(e);
+      } catch (err) {
+        this.logger(`event history: could not record an event: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
     this.attribution = new Attribution(10_000, this.now);
     this.held = new HeldWatches({ list: () => this.source.list(), emit: (e) => this.log.append(e), connected: () => this.source.connected });
     if (!this.source.connected) this.disconnectedSince = this.now();

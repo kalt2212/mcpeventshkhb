@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { accountOf, type Agent } from '../agents.js';
 import { HOME_RULES, watchInstructions, type ChannelBridge } from '../channel.js';
 import type { Hub } from '../hub.js';
-import { claimEvent, getAccessory, listAccessories, listEventTypes, recentEvents, setAccessory, waitForEvent } from '../tools.js';
+import { claimEvent, eventHistory, getAccessory, listAccessories, listEventTypes, recentEvents, setAccessory, waitForEvent } from '../tools.js';
 import type { WebhookManager } from '../webhook.js';
 import { attachEvents } from './events.js';
 import { eventArgs, WATCH_TOOL_DEFS } from './watchTools.js';
@@ -113,6 +113,19 @@ export function buildServer(hub: Hub, opts: BuildOptions): McpServer {
     false,
   );
 
+  if (hub.history) {
+    tool(
+      'get_event_history',
+      'Past home events from the durable history, newest first: when a door opened, when a light last changed. Filter by accessory name or id, characteristic, and since (ISO time).',
+      {
+        accessory: z.string().optional().describe('Id or exact name.'),
+        characteristic: z.string().optional().describe('e.g. ContactSensorState, On.'),
+        since: z.string().optional().describe('ISO 8601 time, e.g. 2026-11-30T00:00:00Z.'),
+        limit: z.number().int().min(1).max(100).optional().describe('Default 20.'),
+      },
+      (args) => eventHistory(hub, args),
+    );
+  }
   if (channel) {
     for (const def of WATCH_TOOL_DEFS) {
       mcp.registerTool(def.name, { description: def.description, inputSchema: def.schema, annotations: { readOnlyHint: def.readOnly } }, async (args) => {
