@@ -56,7 +56,8 @@ simulados, incluido el caso de tres agentes con roles distintos, el reinicio de
 Homebridge, una sesión interactiva real de Claude Code que se despierta sola,
 el paquete instalado sin dependencias de desarrollo, la imagen Docker, y el
 recorrido completo de un usuario nuevo: `init`, `doctor`, vigilancia, reinicio
-del servidor y vigilancia que sigue despertando al agente. Ver también
+del servidor y vigilancia que sigue despertando al agente. Pruebas: 438 unitarias
+en 30 ficheros, más 39 de integración. Ver también
 [Límites conocidos](#límites-conocidos).
 
 ## Tres formas de que el agente se entere
@@ -781,6 +782,11 @@ nuevo con el mismo identificador, la misma nota y la misma caducidad. Sin
   `--allow-plain-http` o `HOMEBRIDGE_EVENTS_ALLOW_PLAIN_HTTP=1`, y lo avisará
   en cada arranque. `init` lo deja escrito por ti cuando le das una dirección
   así. En la misma máquina (`127.0.0.1`) o con `https://` no hace falta nada.
+- **Lista de exposición por agente** (`exposed`): un agente solo ve y cambia los accesorios que se le listan. Lo demás no aparece en los listados y se rechaza al escribir (cierre por defecto).
+- **Agentes de solo lectura** (`readOnly: true`): rechaza todo cambio, tenga el rol que tenga.
+- **Escrituras en serie por accesorio**: dos cambios al mismo accesorio se ejecutan uno detrás de otro, así dos agentes no se pisan en un mismo dispositivo.
+- **Presupuesto de contexto**: una nota o un resumen largo se recorta a un tamaño fijo y se marca con `... [truncated]`.
+- **Registro de uso en SQLite**: cada llamada a herramienta queda guardada con agente, acción, estado y duración.
 - **Registro de auditoría**: cada cambio que hace un agente, y cada intento
   rechazado por falta de permiso, queda en el registro del servidor
   (`audit: agent "salon" set "Desk Lamp" On=true`,

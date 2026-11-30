@@ -44,8 +44,13 @@ MCP Events (SEP-3415, beta) and Claude Code channels (research preview).
 - A native Homebridge platform plugin: it runs inside Homebridge, with no separate process to start.
 - Event history in SQLite, so the watches and the history survive restarts.
 - Integer HomeKit characteristics (int, uint8 to uint64) now reject fractional values such as 50.5, so an agent cannot send a bad value to Homebridge.
+- An exposure allowlist per agent (`exposed`): an agent sees and changes only the accessories listed, and anything else is refused.
+- A per-agent `readOnly` flag that refuses every change, whatever the role.
+- Writes to the same accessory are serialized, so two agents cannot interleave on one device.
+- Wake-ups have a size budget: long notes and summaries are cut and marked as truncated.
+- Every tool call is recorded in SQLite (agent, action, status, duration) for review.
 
-Tests: 429 passing unit tests across 29 test files, plus 39 integration tests against a real Homebridge.
+Tests: 438 passing unit tests across 30 test files, plus 39 integration tests against a real Homebridge.
 
 Try it:
 

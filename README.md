@@ -2,7 +2,7 @@
 
 [![kalt2212/mcpeventshkhb MCP server](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb/badges/score.svg)](https://glama.ai/mcp/servers/kalt2212/mcpeventshkhb)
 
-[![CI](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml/badge.svg)](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml) ![tests](https://img.shields.io/badge/tests-429%20passing-brightgreen) [![npm](https://img.shields.io/npm/v/homebridge-events-mcp)](https://www.npmjs.com/package/homebridge-events-mcp) ![homebridge-plugin](https://img.shields.io/badge/homebridge-plugin-493a6a) ![node](https://img.shields.io/badge/node-%3E%3D22-339933) ![license](https://img.shields.io/badge/license-MIT-blue) ![tokens](https://img.shields.io/badge/tokens%20while%20idle-0-brightgreen)
+[![CI](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml/badge.svg)](https://github.com/kalt2212/mcpeventshkhb/actions/workflows/ci.yml) ![tests](https://img.shields.io/badge/tests-438%20passing-brightgreen) [![npm](https://img.shields.io/npm/v/homebridge-events-mcp)](https://www.npmjs.com/package/homebridge-events-mcp) ![homebridge-plugin](https://img.shields.io/badge/homebridge-plugin-493a6a) ![node](https://img.shields.io/badge/node-%3E%3D22-339933) ![license](https://img.shields.io/badge/license-MIT-blue) ![tokens](https://img.shields.io/badge/tokens%20while%20idle-0-brightgreen)
 
 <p align="center">
   <img src="assets/demo.svg" alt="Terminal demo: the doctor command passes, the server starts, and a door event wakes the agent" width="860">
@@ -22,6 +22,11 @@ agent that was doing nothing, at no token cost, until that moment.
 - **SQLite event history.** Events are kept in a SQLite file (`dbPath`), so an agent can answer when a door last opened. It uses `node:sqlite`, so there is no native build step.
 - **Bidirectional control.** The agent watches the home and can act on it, for example turning a light on through `set_accessory`.
 - **Role-based safety.** Each agent has its own token and role (`read`, `control`, `security`). Locks, garage doors and alarms need the `security` role.
+- **Exposure allowlist.** Give an agent an `exposed` list of accessories and it sees and changes only those. Anything else is hidden from listings and refused on writes (fail closed).
+- **Read-only agents.** Set `readOnly: true` on an agent and every change it attempts is refused, whatever its role.
+- **Serialized writes.** Writes to the same accessory run one after another, so two agents cannot interleave on one device.
+- **Wake-up token budget.** A long note or event summary is cut to a fixed size and marked `... [truncated]`, so one wake-up cannot flood an agent's context.
+- **SQLite tool telemetry.** Every tool call is recorded in the SQLite file with agent, action, status and duration, for review.
 
 ## How it works
 
@@ -390,7 +395,7 @@ Version 0.1, experimental. It builds on two things that can still change: MCP
 Events (SEP-3415, beta) and Claude Code channels (research preview).
 
 Tested end to end against a real Homebridge 2.5 with simulated accessories:
-429 unit tests across 29 test files and 39 integration tests, including a Homebridge restart, three
+438 unit tests across 30 test files and 39 integration tests, including a Homebridge restart, three
 agents with different roles, the packed package installed without development
 dependencies, and the path a new user follows (init, doctor, a watch, a server
 restart, the watch still waking the agent).
