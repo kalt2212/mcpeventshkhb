@@ -34,6 +34,17 @@ export function formatEvent(e: HomeEvent, hub?: Hub): string {
 /** How many accessories one listing shows. A whole large home in one answer would cost thousands of tokens. */
 export const PAGE_SIZE = 60;
 
+/** Answers from the durable history: when something last changed, or the recent changes of one accessory. */
+export function eventHistory(hub: Hub, args: { accessory?: string; characteristic?: string; since?: string; limit?: number }): string {
+  if (!hub.history) return 'Event history is not enabled. Start the server with --db-path <file> (or HOMEBRIDGE_EVENTS_DB_PATH) to keep one.';
+  const accessoryId = args.accessory ? resolveAccessory(args.accessory, hub.accessories()).id : undefined;
+  const limit = Math.min(Math.max(args.limit ?? 20, 1), 100);
+  const rows = hub.history.queryEvents({ ...(accessoryId ? { accessoryId } : {}), ...(args.since ? { since: args.since } : {}), limit: args.characteristic ? 500 : limit });
+  const wanted = args.characteristic ? rows.filter((r) => r.characteristic.toLowerCase() === args.characteristic!.toLowerCase()).slice(0, limit) : rows;
+  if (wanted.length === 0) return withNotice(hub, 'No matching history recorded.');
+  return withNotice(hub, wanted.map((r) => `${r.timestamp} | ${sanitizeText(r.accessoryName, 80)} | ${sanitizeText(r.characteristic, 40)}=${sanitizeText(r.value, 80)}`).join('\n'));
+}
+
 export function listAccessories(hub: Hub, args: { room?: string; type?: string; offset?: number }): string {
   const all = hub.accessories();
   const lower = (s?: string) => s?.toLowerCase();

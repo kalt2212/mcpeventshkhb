@@ -9,6 +9,7 @@ import { addFixedWatches, ChannelBridge, hubSubscribe, type Subscribe, type Watc
 import { cleartextWarnings, ConfigError, loadConfig, USAGE, type Config } from './config.js';
 import { doctor, DOCTOR_USAGE, report } from './doctor.js';
 import { EventEngine } from './engine.js';
+import { EventHistory } from './history.js';
 import { startHttpServer } from './http.js';
 import { Hub } from './hub.js';
 import { buildServer } from './mcp/server.js';
@@ -139,6 +140,7 @@ async function main(): Promise<void> {
     engine: new EventEngine({ numericSteps: config.numericSteps, ...(config.debounceMs !== undefined ? { debounceMs: config.debounceMs } : {}) }),
     protectedAccessories: config.protectedAccessories,
     logger: log,
+    ...(config.dbPath ? { history: new EventHistory(config.dbPath) } : {}),
   });
 
   // Give Homebridge a moment so the first tool call sees accessories, but never hold up the MCP handshake for long.
