@@ -1,4 +1,5 @@
 import { ERR, EventsError } from './catalog.js';
+import type { Side } from './threshold.js';
 import { isPriority } from './engine.js';
 import type { Hub } from './hub.js';
 import { matches } from './match.js';
@@ -18,12 +19,40 @@ export interface WakeEvent {
  * `onLost` is called if the subscription later dies for good, so the agent can be
  * told instead of waiting on a watch that will never fire.
  */
-export type Subscribe = (event: string, args: unknown, onEvent: (e: WakeEvent) => void, onLost?: (reason: string) => void) => Promise<() => void>;
+export type Subscribe = (
+  event: string,
+  args: unknown,
+  onEvent: (e: WakeEvent) => void,
+  onLost?: (reason: string) => void,
+  threshold?: { seed?: Side; onSide: (side: Side | undefined) => void },
+) => Promise<() => void>;
+
+/** The live numeric reading of the watched characteristic, or undefined when it is not known. */
+function currentReading(hub: Hub, sub: { accessory?: string; characteristic?: string }): number | undefined {
+  const acc = hub.source.list().find((a) => (sub.accessory ? a.name.toLowerCase() === sub.accessory.toLowerCase() || a.id === sub.accessory : false));
+  if (!acc || !sub.characteristic) return undefined;
+  const key = Object.keys(acc.values).find((k) => k.toLowerCase() === sub.characteristic!.toLowerCase());
+  const v = key === undefined ? undefined : acc.values[key];
+  return typeof v === 'number' ? v : undefined;
+}
 
 /** Subscribes against the hub in this process. */
 export function hubSubscribe(hub: Hub, owner?: string): Subscribe {
-  return async (event, args, onEvent) => {
+  return async (event, args, onEvent, _onLost, threshold) => {
     const sub = hub.subscription(event, args);
+    if (sub.threshold) {
+      // A threshold watch is judged by the hub's crossing logic; only a real crossing is delivered.
+      // A restored watch resumes from its saved side; a new one starts from the current reading.
+      const id = hub.thresholds.watch(sub, owner ?? 'shared', threshold?.seed ?? currentReading(hub, sub));
+      const off = hub.log.onAppend((e) => {
+        if (e.data.threshold !== undefined && matches(e, sub)) onEvent(e);
+        threshold?.onSide(hub.thresholds.sideOf(id));
+      });
+      return () => {
+        off();
+        hub.thresholds.unwatch(id);
+      };
+    }
     // state.held needs a live timer for as long as someone is watching.
     const release = sub.name === 'state.held' ? hub.held.acquire(sub, owner) : undefined;
     const off = hub.log.onAppend((e) => {
@@ -49,6 +78,8 @@ export interface Watch {
   source: 'config' | 'agent';
   /** Set on a watch saved before a restart that could not be created again yet: why not. */
   pending?: string;
+  /** Threshold watches: the side last seen, saved so a restart does not re-fire. */
+  lastSide?: 'above' | 'below' | 'inside' | 'outside';
 }
 
 /** A watch as it is saved to survive a restart. */
@@ -234,6 +265,7 @@ export class ChannelBridge {
           ...(stored.note ? { note: sanitizeText(stored.note, 300) } : {}),
           ...(stored.once ? { once: true } : {}),
           ...(stored.expiresAt !== undefined ? { expiresAt: stored.expiresAt } : {}),
+          ...(stored.lastSide ? { lastSide: stored.lastSide } : {}),
           source: 'agent',
         };
         try {
@@ -308,6 +340,16 @@ export class ChannelBridge {
             watch_id: watch.id,
           });
         },
+        watch.event === 'accessory.changed' && (rawArgs as { threshold?: unknown } | undefined)?.threshold !== undefined
+          ? {
+              seed: watch.lastSide,
+              onSide: (side) => {
+                if (side === undefined) return;
+                watch.lastSide = side;
+                if (this.entries.has(watch.id)) this.persist();
+              },
+            }
+          : undefined,
       );
     } catch (e) {
       this.entries.delete(watch.id);
@@ -386,6 +428,7 @@ export class ChannelBridge {
           ...(w.note ? { note: w.note } : {}),
           ...(w.once ? { once: true } : {}),
           ...(w.expiresAt !== undefined ? { expiresAt: w.expiresAt } : {}),
+          ...(w.lastSide ? { lastSide: w.lastSide } : {}),
         }),
       );
     try {

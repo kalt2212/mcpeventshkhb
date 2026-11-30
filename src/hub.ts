@@ -4,6 +4,7 @@ import { EventEngine } from './engine.js';
 import { HeldWatches } from './held.js';
 import type { EventHistory } from './history.js';
 import { ThresholdWatches } from './threshold.js';
+import type { WatchStore } from './channel.js';
 import { EventLog } from './log.js';
 import { matches, refMatches, resolveAccessory } from './match.js';
 import { sanitizeText } from './sanitize.js';
@@ -48,6 +49,9 @@ export interface HubOptions {
   now?: () => number;
   /** Durable history of every event; without it events live only in memory. */
   history?: EventHistory;
+  /** Where threshold watches are saved, so they are rebuilt with their side after a restart. */
+  thresholdStore?: WatchStore;
+  thresholdOwner?: string;
 }
 
 /** How long a held-state watch made by wait_for_event outlives the wait, so the next wait continues it. */
@@ -95,7 +99,7 @@ export class Hub {
       }
     });
     this.attribution = new Attribution(10_000, this.now);
-    this.thresholds = new ThresholdWatches((e) => this.log.append(e));
+    this.thresholds = new ThresholdWatches((e) => this.log.append(e), opts.thresholdStore ? { store: opts.thresholdStore, owner: opts.thresholdOwner ?? 'shared' } : undefined);
     this.held = new HeldWatches({ list: () => this.source.list(), emit: (e) => this.log.append(e), connected: () => this.source.connected });
     if (!this.source.connected) this.disconnectedSince = this.now();
     this.source.on('change', (c) => {
